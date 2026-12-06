@@ -3,6 +3,7 @@
 # /Releases/ line if you want to commit release builds to the repository.
 /Releases/
 /port/xbox/build/
+/port/psp/build/
 
 # Reverse-engineering artifacts derived from the original game binaries.
 # They are kept locally for development but must not be redistributed:

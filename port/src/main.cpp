@@ -32,6 +32,10 @@
 #include "../ps4/ps4_pad.h"
 #endif
 
+#ifdef JILL_PSP
+#include <psppower.h>
+#endif
+
 #ifdef JILL_VITA
 // vita-elf-create scans the ELF for these two symbols and writes the values
 // into the module info.  The default main-thread stack is 256 KiB, which the
@@ -158,6 +162,7 @@ void install_ps4_fault_handlers() {
 }
 #endif
 
+#if !defined(JILL_XBOX) && !defined(JILL_PSP)
 // Directory holding jill.ini (and therefore the relative games/, profiles/ and
 // asset folders).  Search the working directory first, then the executable's
 // directory and up to four parents, so launching port\build\Release\jill.exe
@@ -165,7 +170,7 @@ void install_ps4_fault_handlers() {
 std::string config_directory(const char* argv0) {
     namespace fs = jill_fs;
 #if defined(JILL_PS4) || defined(JILL_VITA) || defined(JILL_ANDROID) || \
-    defined(JILL_XBOX)
+    defined(JILL_XBOX) || defined(JILL_PSP)
     // Console: jill.ini, games/, profiles/ and the game data all live in one
     // writable folder.  main() chdir()s there before any file is opened.
     (void)argv0;
@@ -210,6 +215,7 @@ std::string config_directory(const char* argv0) {
     return {};
 #endif
 }
+#endif  // !JILL_XBOX && !JILL_PSP
 
 #if defined(JILL_XBOX)
 // The XBE may be launched from a read-only volume (an XISO mapped as D:), so
@@ -286,13 +292,15 @@ void usage() {
         "  --macro NAME   replay a recorded .mac input script (debug/demos)\n"
         "  --scale N      windowed integer scale, 1..6 (default 3)\n"
         "  --scaler M     presentation scaler: 0 integer, 1 fractional,\n"
-        "                 2 vertical bilinear, 3 full bilinear\n"
+        "                 2 vertical bilinear, 3 full bilinear, 4 fill (4:3)\n"
         "  --high-fps N   presentation rate: 0 (18.2 Hz), 60, 90, 120 or 144\n"
         "  --no-interpolate  disable high-framerate sprite smoothing\n"
+        "  --no-touch     hide the Android on-screen controls (physical pad)\n"
+        "  --touch        show the Android on-screen controls (default)\n"
         "  --filter N     display filter: 0 none, 1 smooth, 2 CRT\n"
         "  --renderer B   PS4 display backend: auto, videoout, gl or sdl\n"
 #ifdef JILL_PS4
-        "  --debug        PS4: show the FPS/profiler overlay\n"
+        "  --debug        console: show the FPS/profiler overlay\n"
 #endif
         "  --fullscreen   start in exclusive fullscreen\n"
         "  --windowed     start windowed (default)\n"
@@ -376,7 +384,8 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
-#elif defined(JILL_PS4) || defined(JILL_VITA) || defined(JILL_ANDROID)
+#elif defined(JILL_PS4) || defined(JILL_VITA) || defined(JILL_ANDROID) || \
+    defined(JILL_PSP)
     // The console filesystem root is read-only; create the writable game
     // folder and run from it before touching jill.ini or any asset path.
     {
@@ -387,12 +396,24 @@ int main(int argc, char** argv) {
         }
     }
     jill_paths::trace("startup: data root %s", jill_paths::data_root().c_str());
+#ifdef JILL_PSP
+    // PSP homebrew often starts under-clocked.  Ask for full speed; some
+    // firmware/loader combinations refuse 333 MHz on battery, so fall back.
+    {
+        const int rc333 = scePowerSetClockFrequency(333, 333, 180);
+        const int rc = rc333 >= 0 ? rc333
+                                  : scePowerSetClockFrequency(222, 222, 111);
+        jill_paths::trace("startup: PSP clock rc333=%d rc=%d", rc333, rc);
+    }
+#endif
 #endif
     // Make relative `games/`, `profiles/`, asset and save paths work when the
     // executable is launched from Explorer or another working directory.
     // The Xbox build has no chdir: every console path is resolved against the
     // data root instead.
-#if defined(JILL_XBOX)
+#if defined(JILL_XBOX) || defined(JILL_PSP)
+    // The PSP libc has no reliable chdir: every path is resolved against the
+    // data root below, so do not depend on the process working directory.
     const std::string cfg_dir = jill_paths::data_root();
 #else
     const std::string cfg_dir = config_directory(argc > 0 ? argv[0] : nullptr);
@@ -401,7 +422,8 @@ int main(int argc, char** argv) {
         jill_fs::current_path(cfg_dir, ec);
     }
 #endif
-#if defined(JILL_PS4) || defined(JILL_VITA) || defined(JILL_ANDROID)
+#if defined(JILL_PS4) || defined(JILL_VITA) || defined(JILL_ANDROID) || \
+    defined(JILL_PSP)
     // There is no console on the console: keep a diagnostic log next to the
     // data so failures can be inspected over FTP.  Use the absolute path:
     // shadPS4 (among others) does not implement chdir, so the process working
@@ -438,7 +460,7 @@ int main(int argc, char** argv) {
         opt.window_mode = ini.get_int("video", "window_mode", opt.window_mode);
         opt.scale = ini.get_int("video", "scale", opt.scale);
         opt.renderer = ini.get("video", "renderer", opt.renderer);
-#if defined(JILL_PS4) || defined(JILL_XBOX)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
         opt.debug = ini.get_bool("debug", "overlay", opt.debug);
         opt.ps4_quit_raw = ini.get_bool("debug", "quit_raw", opt.ps4_quit_raw);
 #endif
@@ -472,10 +494,12 @@ int main(int argc, char** argv) {
                 opt.scaler = 2;
             } else if (ls == "bilinear" || ls == "full bilinear") {
                 opt.scaler = 3;
+            } else if (ls == "fill" || ls == "4:3" || ls == "stretch") {
+                opt.scaler = 4;
             } else {
                 opt.scaler = std::atoi(scaler.c_str());
             }
-            if (opt.scaler < 0 || opt.scaler > 3) {
+            if (opt.scaler < 0 || opt.scaler > 4) {
                 opt.scaler = 0;
             }
         }
@@ -529,6 +553,7 @@ int main(int argc, char** argv) {
         // Editor: D-pad text entry (PC option, always on for consoles).
         textkey::set_pad_keyboard_enabled(
             ini.get_bool("editor", "pad_text", textkey::pad_keyboard_enabled()));
+        opt.touch = ini.get_bool("touch", "enabled", opt.touch);
         opt.animated_water = ini.get_bool("gameplay", "animated_water",
                                           opt.animated_water);
         opt.center_fish_shot = ini.get_bool("gameplay", "center_fish_shot",
@@ -626,16 +651,23 @@ int main(int argc, char** argv) {
                 opt.scaler = 2;
             } else if (std::strcmp(v, "bilinear") == 0) {
                 opt.scaler = 3;
+            } else if (std::strcmp(v, "fill") == 0 ||
+                       std::strcmp(v, "4:3") == 0) {
+                opt.scaler = 4;
             } else {
                 opt.scaler = std::atoi(v);
             }
-            if (opt.scaler < 0 || opt.scaler > 3) {
+            if (opt.scaler < 0 || opt.scaler > 4) {
                 opt.scaler = 0;
             }
         } else if (a == "--high-fps") {
             opt.high_fps = std::atoi(value("--high-fps"));
         } else if (a == "--no-interpolate") {
             opt.interpolate = false;
+        } else if (a == "--no-touch") {
+            opt.touch = false;
+        } else if (a == "--touch") {
+            opt.touch = true;
         } else if (a == "--filter") {
             const char* v = value("--filter");
             if (std::strcmp(v, "smooth") == 0) {
@@ -650,7 +682,7 @@ int main(int argc, char** argv) {
             }
         } else if (a == "--renderer") {
             opt.renderer = value("--renderer");
-#if defined(JILL_PS4) || defined(JILL_XBOX)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
         } else if (a == "--debug") {
             opt.debug = true;
 #endif
@@ -827,7 +859,7 @@ int main(int argc, char** argv) {
         }
     }
 #if defined(JILL_PS4) || defined(JILL_VITA) || defined(JILL_ANDROID) || \
-    defined(JILL_XBOX)
+    defined(JILL_XBOX) || defined(JILL_PSP)
     // Make every configured path absolute under the console data root.
     // shadPS4 and some loaders stub chdir, so relative paths are not
     // dependable even though we still attempt the chdir above.
@@ -870,7 +902,7 @@ int main(int argc, char** argv) {
     if (opt.scale < 1 || opt.scale > 10) {
         opt.scale = 3;
     }
-    if (opt.scaler < 0 || opt.scaler > 3) {
+    if (opt.scaler < 0 || opt.scaler > 4) {
         opt.scaler = 0;
     }
     jill_paths::trace("startup: games=%s profiles=%s external=%s renderer=%s",

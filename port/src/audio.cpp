@@ -9,12 +9,15 @@
 #include <SDL.h>
 #endif
 
-#ifdef JILL_PS4
-#include <orbis/AudioOut.h>
-#include <orbis/UserService.h>
+#if defined(JILL_PS4) || defined(JILL_PSP)
 #include <vector>
 
 #include "platform_paths.h"
+#endif
+
+#ifdef JILL_PS4
+#include <orbis/AudioOut.h>
+#include <orbis/UserService.h>
 
 namespace {
 SDL_mutex* g_ps4_audio_lock = nullptr;
@@ -56,9 +59,9 @@ bool MusicPlayer::open(std::string& err) {
     want.freq = 48000;
     want.format = AUDIO_S16SYS;
     want.channels = 2;
-#if defined(JILL_VITA)
-    // The Vita shares its CPU with libvita2d and the game loop.  A 1024-frame
-    // buffer (21 ms) leaves too little slack when a frame overruns, which
+#if defined(JILL_VITA) || defined(JILL_PSP)
+    // These handhelds share their CPU with presentation and the game loop.  A
+    // 1024-frame buffer leaves too little slack when a frame overruns, which
     // showed up as crackle on the effect channel; 2048 matches the PS4 thread.
     want.samples = 2048;
 #else
@@ -87,6 +90,15 @@ bool MusicPlayer::open(std::string& err) {
         return false;
     }
     rate_ = have.freq > 0 ? have.freq : 48000;
+#ifdef JILL_PSP
+    // The PSP device runs at 44.1 kHz but mixing fmopl + SFX at 22.05 kHz and
+    // duplicating each output frame roughly halves the audio-thread cost.
+    psp_device_rate_ = rate_;
+    // Exact half of whatever the device reports: duplicating/interpolating
+    // each mixed frame to the device rate then preserves pitch exactly even
+    // if the PSP driver picked 48 kHz instead of 44.1 kHz.
+    rate_ = psp_device_rate_ / 2;
+#endif
     channels_ = have.channels > 0 ? have.channels : 2;
     format_ = have.format;
     // The sequencer runs at the device rate so pitch and envelopes are right
@@ -95,6 +107,10 @@ bool MusicPlayer::open(std::string& err) {
     sfx_.set_volume(sfx_volume_);
     std::fprintf(stderr, "audio: %d Hz, %d channel(s), %s\n", rate_, channels_,
                  format_ == AUDIO_F32SYS ? "float" : "s16");
+#ifdef JILL_PSP
+    jill_paths::trace("audio: device=%d Hz mix=%d Hz channels=%d",
+                      psp_device_rate_, rate_, channels_);
+#endif
     SDL_PauseAudioDevice(device_, 0);
     return true;
 #else
@@ -544,9 +560,58 @@ void MusicPlayer::set_sfx_volume(float volume) {
 #ifdef JILL_HAVE_SDL
 void MusicPlayer::callback(void* user, uint8_t* stream, int len) {
     MusicPlayer* self = static_cast<MusicPlayer*>(user);
-#if defined(JILL_XBOX)
-    // Report the mixer cost in the perf line: on the Xbox the callback shares
-    // the only CPU core with the game loop.
+#ifdef JILL_PSP
+    // Mix at half the device rate on the PSP; the single-core game loop gets
+    // the saved time back.  Duplicating each frame preserves pitch.
+    const uint64_t start = SDL_GetPerformanceCounter();
+    const int bytes_per_frame =
+        (self->format_ == AUDIO_F32SYS ? 4 : 2) *
+        (self->channels_ > 0 ? self->channels_ : 2);
+    const int out_frames = len / bytes_per_frame;
+    const int half_frames = out_frames / 2 + 1;  // extra frame for interpolation
+    const int mix_bytes = half_frames * bytes_per_frame;
+    if (static_cast<int>(self->psp_half_buf_.size()) < mix_bytes) {
+        self->psp_half_buf_.resize(static_cast<size_t>(mix_bytes));
+    }
+    self->mix(self->psp_half_buf_.data(), mix_bytes);
+    const int ch = self->channels_ > 0 ? self->channels_ : 2;
+    if (self->format_ == AUDIO_F32SYS) {
+        float* out = reinterpret_cast<float*>(stream);
+        const float* in =
+            reinterpret_cast<const float*>(self->psp_half_buf_.data());
+        for (int f = 0; f < half_frames - 1; ++f) {
+            for (int c = 0; c < ch; ++c) {
+                const float a = in[static_cast<size_t>(f) * ch + c];
+                const float b = in[static_cast<size_t>(f + 1) * ch + c];
+                out[static_cast<size_t>(f * 2) * ch + c] = a;
+                out[static_cast<size_t>(f * 2 + 1) * ch + c] = (a + b) * 0.5f;
+            }
+        }
+    } else {
+        int16_t* out = reinterpret_cast<int16_t*>(stream);
+        const int16_t* in =
+            reinterpret_cast<const int16_t*>(self->psp_half_buf_.data());
+        for (int f = 0; f < half_frames - 1; ++f) {
+            for (int c = 0; c < ch; ++c) {
+                const int32_t a = in[static_cast<size_t>(f) * ch + c];
+                const int32_t b = in[static_cast<size_t>(f + 1) * ch + c];
+                out[static_cast<size_t>(f * 2) * ch + c] =
+                    static_cast<int16_t>(a);
+                out[static_cast<size_t>(f * 2 + 1) * ch + c] =
+                    static_cast<int16_t>((a + b) / 2);
+            }
+        }
+    }
+    const uint64_t stop = SDL_GetPerformanceCounter();
+    const double freq = static_cast<double>(SDL_GetPerformanceFrequency());
+    if (freq > 0.0) {
+        self->mix_ms_ = static_cast<float>((stop - start) * 1000.0 / freq);
+        self->mix_budget_ms_ = static_cast<float>(
+            static_cast<double>(out_frames) * 1000.0 / self->psp_device_rate_);
+    }
+#elif defined(JILL_XBOX)
+    // Report the mixer cost in the perf line: on these targets the callback
+    // shares the only CPU core with the game loop.
     const uint64_t start = SDL_GetPerformanceCounter();
     self->mix(stream, len);
     const uint64_t stop = SDL_GetPerformanceCounter();

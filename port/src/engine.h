@@ -750,7 +750,7 @@ private:
     bool page_open_ = false;
     int page_number_ = 0;
     int page_scroll_ = 0;
-    bool apple_hint_ = false;    // one message per level
+    bool apple_hint_ = false;    // "APPLES GIVE YOU HEALTH": first pickup only
     bool switch_hint_ = false;   // one message per level
     bool knight_hint_ = false;   // "feeble attempt" taunt once per level
     bool elev_hint_ = false;     // "Press UP/DOWN" once per level

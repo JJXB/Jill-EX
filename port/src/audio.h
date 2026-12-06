@@ -123,6 +123,12 @@ private:
     std::shared_ptr<const DecodedAudio> ext_music_;
     double ext_pos_ = 0.0;
     std::shared_ptr<const SfxOverrides> sfx_overrides_;
+#ifdef JILL_PSP
+    // Half-rate mix buffer: fmopl at 22.05 kHz, output duplicated to the
+    // 44.1 kHz PSP audio device.
+    std::vector<uint8_t> psp_half_buf_;
+    int psp_device_rate_ = 44100;
+#endif
     MidiOut midi_out_;
     MidiMusic midi_music_;
     bool midi_active_ = false;

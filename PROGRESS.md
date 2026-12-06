@@ -1,5 +1,140 @@
 # Progress
 
+## 2026-12-05 (PSP performance report)
+
+* User reported the PSP build as "really slow", menus unusable.  Most likely
+  cause was `high_fps = 0` in the shipped PSP `jill.ini`, which deliberately
+  paces presentation at the original 18.2 Hz; changed to 60 (the world still
+  ticks at 18.2 Hz) and disabled interpolation to keep CPU cost low.
+* Device log showed input was fine (`pad: raw=00000010`, `emit ... posted=1`)
+  but each frame took ~3.4 s, `present` alone ~2.1 s: SDL's PSP GU renderer
+  was the bottleneck, not the pad.  Replaced it with `port/psp/screen_psp.cpp`,
+  a double-buffered `sceDisplay` 480x272 RGB565 presenter with CPU nearest
+  scaling; SDL now handles only events, controller and audio on PSP.  Also
+  enabled the perf line in `jill.log` (`overlay = 1` draws it on screen).
+* Stage timing from the device pinned the remaining cost on CPU writes into
+  VRAM: `clear=118537 scale=794258 flip=15 us` while the CPU calibration was
+  normal.  The presenter now builds the 480x272 RGB565 frame in cached RAM and
+  copies it to VRAM with one `memcpy` per flip.  The next run showed the
+  same cost anyway (`scale=796 copy=271 ms`) while the pre-audio CPU
+  calibration was fast, so the real cause is audio-thread preemption: switched
+  the PSP default to the cheap MAME fmopl core (`opl_core = 1`) and enabled
+  SDL audio mix timing in `perf`.  `music = 0` remains the fallback.
+* User reported 10-18 fps with fmopl and a blue colour cast.  The SDK macros
+  show PSP colours are ABGR (`GU_RGBA` → `(a<<24)|(b<<16)|(g<<8)|r`), so
+  5650 is BGR565; the presenter's RGB565 packer now swaps red and blue.
+* Follow-up performance work: PSP now bypasses the 32-bit ARGB expansion and
+  filter passes entirely via `Screen::present_indexed()`, scaling the indexed
+  frame through a 256-entry RGB565 palette LUT, and skips the display flip when
+  neither pixels nor palette changed.  Added a 36 Hz presentation option and
+  made it the PSP default.  User then requested `scaler = 0` as the default,
+  working Jill Maker pad buttons (held D-pad now auto-repeats, L1+Circle cycles
+  the cursor grid), and music without the frame-rate hit: the SDL callback now
+  mixes fmopl + SFX at 22.05 kHz and duplicates each frame to the 44.1 kHz PSP
+  device, roughly halving audio-thread cost.  Follow-up: menu navigation is
+  now driven directly from sceCtrl edges on PSP (the earlier injected events
+  were not moving menus/editor reliably), the PS/HOME button calls
+  `sceKernelExitGame()` for the system quit dialog, and 22.05→44.1 kHz
+  conversion uses linear interpolation instead of sample duplication to remove
+  the high-pitched/harsh sound.  Editor follow-up: the normal controller switch
+  never mapped D-pad directions to cursor movement (only the text grid did);
+  added those mappings and a direct analogue-stick cursor path.  Audio mix rate
+  is now exactly `device_rate / 2` so pitch is correct even at 48 kHz.
+
+## 2026-12-06 (menu / Android options)
+
+* Added JILL MAKER to the started/pause menu (it was only on the front-end
+  menu), so NEW LEVEL is reachable from an in-game pause; the existing
+  EditorBoards list already contains a NEW LEVEL row.
+* Added an Android on-screen-pad on/off option: `[touch] enabled`, `--no-touch`
+  / `--touch`, and OPTIONS > ON-SCREEN PAD at runtime.  Disabling also hides
+  the editor toolbar and releases held touch buttons.
+* Added presentation scaler mode 4 (FILL): a deliberate non-uniform stretch to
+  the whole display for 4:3 handhelds such as the Retroid Pocket Nova
+  (1280x960).  Available from `--scaler 4`, `[video] scaler = 4` and
+  VIDEO > SCALER.
+* Verified: PSP EBOOT and the universal Android APK both build cleanly.
+* PSP Jill Maker paging: the editor's Esc menu swallowed Left/Right before
+  `navigate()` could change page; mapped them to PageUp/PageDown there, and
+  added ten-row page flipping with D-pad Left/Right to long front-end lists
+  (Main, EditorSelect, EditorBoards, CustomLevels).
+
+## 2026-12-05 (PSP port)
+
+* Added a PSP target in `port/psp` built from WSL2 Ubuntu with PSPSDK
+  (`build_psp.sh` / `build_psp.cmd`).  It cross-compiles the shared `port/src`
+  tree with `JILL_PSP` and the SDK's SDL2 2.32.10 (native PSP video/audio).
+* `platform_paths` now picks `ms0:/JillEX` or `ef0:/JillEX` by probing for an
+  existing install; `main.cpp` resolves every configured path under that root,
+  since the PSP libc cannot be relied on for `chdir`.
+* Native `sceCtrl` polling in `port/psp/psp_pad.cpp`; button edges are pushed as
+  SDL controller events so menus, the hiscore letter grid and the editor work
+  with the pad (Cross jump, Square throw, D-pad move).  SDL's own unmapped PSP
+  joystick is left uninitialised to avoid duplicate input.
+* SDL presentation is fixed at 480x272 with fractional-nearest scaling by
+  default; audio asks for a 2048-frame buffer.  PSP uses the built-in D-pad
+  text keyboard and no pointer.
+* Link order matters: `GL` must precede the SDK libs or `psp-fixup-imports`
+  reports out-of-order stubs; `--gc-sections` must stay off or the `.sceNid`
+  section is dropped.
+* Verified: `EBOOT.PBP` (3.5 MB) and companion data zip are produced, the PBP
+  header, module-info/NID sections and pad/display imports are present.
+  On-device testing is left to the user.
+* Packaging later collapsed into one `JillEX-PSP.zip`: it holds
+  `PSP/GAME/JillEX/EBOOT.PBP` plus the `JillEX/` data root, so extracting it at
+  the storage-device root gives a ready-to-run install; the two older separate
+  release artifacts were removed.
+
+## 2026-12-04 (JILL MAKER cursor: Xargon-style)
+
+* Aligned the editor cursor with Xargon-EX: `cursor_size_` cycles `16 → 8 → 4`
+  (`B` or `G`; `Shift+G` still toggles grid lines, `L1+B` on pads, `PX4/PX8/PX16`
+  touch button, and a CURSOR PX menu row).  Tile mode forces 16 px so tiles stay
+  on their own grid.
+* `snap_grid()` uses floor division for negative coordinates, movement and
+  object placement/movement snap to the cursor grid, camera paging stays at
+  16 px, and the highlight is drawn `cursor_size_ + 1` px at the top-left anchor.
+  The top bar shows `CUR nPX`.
+* Objects of any size are placed/pasted with their top-left corner on the grid
+  cursor and clamped by their own size; playtests use the same anchor.  Object
+  props X/Y and W/H also step and snap to the cursor grid (W/H for shape-less
+  objects).
+* Kept the extra RESIZE mode (`F7`/menu/Select drag) for shape-less objects.
+* Ported the Xargon Maker properties extras: the selected field now shows a
+  short Jill-specific meaning (TOKEN uses STATE, CHECKPT P13 is the warp
+  channel, etc.), and `F1` in PROPS opens a per-kind OBJECT DOC popup.
+  Unlike the Xargon version, the popup really scrolls: every doc is longer
+  than its 8-line window, and Up/Down, PageUp/Down, pad D-pad and the wheel
+  all move the scroll with clamping.  An OBJECT DOC menu row was added, and the
+  popup draws ahead of PROPERTIES so `F1` shows it instead of nothing.
+* The Esc menu now pages 10 rows at a time (3 pages): Up/Down wrap inside the
+  page, PageUp/PageDown change pages, gamepad D-pad left/right changes page,
+  and the page strip is tappable.
+
+## 2026-12-04 (score popups, apple tip, fish water)
+
+* Floating score digits now actually flash: the old `p13 + frame_` phase was
+  constant because `p13` decrements as `frame_` increments.  The phase now comes
+  from `frame_` alone, so the numbers blink and every digit cycles through all
+  four bright palette pairs.  The font glyphs use palette 3 for the background
+  box, so that index is now skipped like `draw_shape_text()` does: the digits
+  are drawn straight to the framebuffer with no background.
+* Score popups (kind 27) are sorted into a top draw layer in both `update_pass()`
+  and `render_at()`, so they render over other world objects/tiles, not behind
+  objects lower on the board.  The HUD still draws last.
+* Snake hits play the damage sound on every segment, including the last one;
+  `killaward()` still adds the 35 points and spawns the popup on death.
+* The experimental input debounce for the end-of-level Enter-slam report was
+  reverted: it blocked movement/menu keys on game start.  That report is still
+  open and needs a reproduction before another fix.
+* The bottom "APPLES GIVE YOU HEALTH" tip is now a first-activation tip: unlike
+  the other hints, `apple_hint_` is no longer cleared by `load_board()`, so it
+  never comes back on a later level.  All other tip strings keep their existing
+  once-per-level behaviour.
+* Fish/frog forms no longer play the water splash/hurt cue while swimming;
+  other forms still splash once per water entry.
+* x64 build clean.  In-game checks are left to the user.
+
 ## 2026-11-28 (Vita SFX crackle)
 
 * Vita audio now asks for a 2048-frame buffer (42 ms) instead of 1024, so a

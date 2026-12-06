@@ -25,6 +25,7 @@ A boatload of stuff has changed since last README update so that's coming soon.
 * PlayStation Vita (Tested on 3.65)
 * Android (Playing, tested on FireOS 7.x and Android 16 - OneUI 8.5. Touch Controls + Controller)
 * Original Xbox (NXDK - tested on hardware at 480i/480p/720p)
+* PSP (PSPSDK + SDL2 - builds to EBOOT.PBP. Experimental Build.)
 
 ### Modernization
 * Modern/Classic HUD, Classic Menu with Customization
@@ -83,6 +84,7 @@ copies its distributable output into the git-root `Releases` folder.
 * PSVita: download the vpk and the data zip from `Releases`, install vpk and put data zip contents into ux0:\data\JillEX along with gamedata folders.
 * Xbox: extract `Releases\JillEX-Xbox.zip` (contains `default.xbe`, `jill.ini`, `games\`, `profiles\`) into one folder and add your gamedata folders. Build with `build_xbox.cmd`. Runs on hardware at 480i/480p/720p - see `port\xbox\README.md`.
 * Android: Install `Releases\JillEX-android.apk`. Put Gamedata folders into /sdcard/JillEX.
+* PSP: extract `Releases\JillEX-PSP.zip` at the root of your Memory Stick (`ef0:` on PSP Go); it contains `PSP\GAME\JillEX\EBOOT.PBP` plus `JillEX\` config/data. Add your gamedata folders inside `JillEX\`. Build with `build_psp.cmd` (WSL2 + PSPSDK); see `port\psp\PSP-DATA-README.txt`.
 
 
 ## TODO

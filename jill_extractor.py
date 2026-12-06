@@ -654,7 +654,8 @@ class SHAFile:
             return w, h, self._unpack_pixels(frame['data'], w, h, entry.src_bpp)
         return w, h, bytes(w * h)
 
-    def decode_frame_to_image(self, entry_idx: int, frame_idx: int, video_mode: int = 4) -> Optional[Image.Image]:
+    def decode_frame_to_image(self, entry_idx: int, frame_idx: int, video_mode: int = 4,
+                              cutout_sky: bool = False) -> Optional[Image.Image]:
         """Decode a frame to PIL Image. video_mode: 0=CGA, 2=EGA, 4=VGA"""
         if entry_idx >= 128 or self.entries[entry_idx] is None:
             return None
@@ -1219,12 +1220,35 @@ XARGON_KIND_NAMES = {
     88: "MAP",
 }
 
+# Tiles whose sky-slot pixels are solid black, not cutout.  Tile 0x00AD
+# (173, "0NO", shape 9 frame 0x11) fills the teleport cave on the world map.
+XARGON_NO_SKY_CUTOUT = {173}
+
 # XARGON.H kind flags (kind default flags, not the per-object objflags word).
 XARGON_KIND_FLAGS = {
     0x0008: "MSGTOUCH", 0x0040: "INSIDE", 0x0080: "FRONT",
     0x0100: "TRIGGER", 0x0200: "BACK", 0x0400: "ALWAYS",
     0x0800: "KILLABLE", 0x1000: "FIREBALL", 0x4000: "WEAPON",
 }
+
+# X_OBJ.C msg_effects(): the board's EFFECTS object (kind 63) selects the sky
+# colour through its `state` field.  These are the 6-bit VGA components written
+# to palette 250/251 (and 176..183 for the gradient themes).
+XARGON_SKY_THEMES = {
+    0:  (0, 0, 0),     # black sky
+    1:  (0, 0, 0),     # lightning: black except during a flash
+    2:  (0, 0, 32),    # dark blue
+    3:  (36, 48, 60),  # light blue
+    4:  (60, 60, 0),   # yellow
+    5:  (0, 60, 40),   # emerald
+    6:  (32, 32, 24),  # olive green
+    7:  (57, 50, 63),  # violet
+    8:  (23, 23, 23),  # factory grey
+    9:  (12, 23, 63),  # royal blue
+    10: (20, 20, 23),  # factory grey v3
+}
+# init_colors() defaults 250/251 to black; state 255 (-1) means "no change".
+XARGON_SKY_DEFAULT = (0, 0, 0)
 
 
 class XargonBoardObject(BoardObject):
@@ -1243,6 +1267,16 @@ class XargonBoardFile(BoardFile):
         self.player: Dict[str, Any] = {}
         self.player_raw: bytes = b''
         self.fruit_count: int = 0
+
+    def sky_rgb(self):
+        """6-bit VGA RGB of the sky selected by this board's EFFECTS object."""
+        fx = next((o for o in self.objects if o.kind == 63), None)
+        if fx is None:
+            return XARGON_SKY_DEFAULT
+        state = fx.state & 0xFF
+        if state == 0xFF:  # -1: already applied, no change on load
+            return XARGON_SKY_DEFAULT
+        return XARGON_SKY_THEMES.get(state, XARGON_SKY_DEFAULT)
 
     @classmethod
     def load(cls, filepath: str) -> 'XargonBoardFile':
@@ -1328,8 +1362,9 @@ class XargonTilesFile(DMAFile):
     """TILES.XRn - 900 info records overlay a fixed set of defaults."""
 
     TILE_COUNT = 900
-    DEFAULT_SHAPE = 0x4500
-    DEFAULT_FLAGS = 0x4006  # f_notvine | f_notstair | f_notwater
+    # Match TileDefs::load(): record 0 is the default and on-disk attr is XORed.
+    DEFAULT_SHAPE = 0x4700
+    DEFAULT_FLAGS = 0x4006 ^ 0x0201
 
     @classmethod
     def load(cls, filepath: str) -> 'XargonTilesFile':
@@ -1344,7 +1379,7 @@ class XargonTilesFile(DMAFile):
             tiles.records.append(DMARecord(i, cls.DEFAULT_SHAPE,
                                            cls.DEFAULT_FLAGS, ""))
         ptr = 0
-        while ptr + 6 < len(data):
+        while ptr + 7 <= len(data):
             index, shape, xor_flags = struct.unpack('<HHH', data[ptr:ptr + 6])
             ptr += 6
             if ptr >= len(data):
@@ -1467,32 +1502,37 @@ class XargonGraphicsFile(SHAFile):
 
             # Xargon treats index 0 as transparent (cmtab[0][0]=255) and
             # reserves 250/251 for the runtime sky colour (setcolor(250,...)).
+            # Shapes use 250/251 as their cutout background (e.g. RFLR1), so add
+            # a second alpha mask with those slots transparent for the shape
+            # and tile viewers.  The board viewer keeps `alpha` (250/251 opaque)
+            # so sky tiles stay filled instead of showing holes.
             # Keep source indices in frame['data'] for palettised export; the
-            # viewer applies this alpha mask on top.
+            # viewer applies these alpha masks on top.
             mapped = bytearray(xlate(b) for b in source)
-            alpha = bytes(0 if b in (0, 250, 251) else 255 for b in source)
+            alpha = bytes(0 if b == 0 else 255 for b in source)
+            alpha_sky = bytes(0 if b in (0, 250, 251) else 255 for b in source)
             entry.frames.append({
                 'width': xs, 'height': ys, 'opcode': 0,
                 'data': bytes(mapped), 'raw_data': payload, 'alpha': alpha,
+                'alpha_sky': alpha_sky,
                 'offset': data_offset, 'storetype': storetype,
             })
         return entry
 
     def frame_indices(self, entry_idx: int, frame_idx: int):
-        raw = super().frame_indices(entry_idx, frame_idx)
-        if not raw:
-            return raw
-        w, h, px = raw
-        # Exporters skip index 0; fold Xargon's sky indices into it.
-        return w, h, bytes(0 if b in (250, 251) else b for b in px)
+        # 250/251 are real palette indices (runtime sky), not transparency.
+        return super().frame_indices(entry_idx, frame_idx)
 
     def decode_frame_to_image(self, entry_idx: int, frame_idx: int,
-                              video_mode: int = 4) -> Optional[Image.Image]:
-        img = super().decode_frame_to_image(entry_idx, frame_idx, video_mode)
+                              video_mode: int = 4,
+                              cutout_sky: bool = False) -> Optional[Image.Image]:
+        img = super().decode_frame_to_image(entry_idx, frame_idx, video_mode,
+                                            cutout_sky)
         entry = self.entries[entry_idx] if entry_idx < 128 else None
         if img is None or entry is None or frame_idx >= len(entry.frames):
             return img
-        alpha = entry.frames[frame_idx].get('alpha')
+        key = 'alpha_sky' if cutout_sky else 'alpha'
+        alpha = entry.frames[frame_idx].get(key)
         if alpha and len(alpha) == img.width * img.height:
             img.putalpha(Image.frombytes('L', (img.width, img.height),
                                          bytes(alpha)))
@@ -2304,7 +2344,10 @@ def discover_games(base_dir: Path) -> List[Dict[str, Any]]:
     """
     games: List[Dict[str, Any]] = []
     base_dir = Path(base_dir)
-    ini = parse_ini(base_dir / 'jill.ini')
+    ini_path = base_dir / 'xargon.ini'
+    if not ini_path.is_file():
+        ini_path = base_dir / 'jill.ini'
+    ini = parse_ini(ini_path)
     path_sec = ini.get('paths', {})
     games_dir = base_dir / path_sec.get('games', 'games')
 
@@ -2319,7 +2362,12 @@ def discover_games(base_dir: Path) -> List[Dict[str, Any]]:
             continue
         seen_ids.add(gid)
         profile = m.get('profile', gid)
-        episode = _episode_for_profile(profile)
+        fmt = m.get('format', 'jill')
+        if fmt == 'xargon':
+            digits = ''.join(ch for ch in gid if ch.isdigit())
+            episode = int(digits) if digits else 1
+        else:
+            episode = _episode_for_profile(profile)
         prof = EPISODE_PROFILES.get(episode, EPISODE_PROFILES[1])
 
         data_field = m.get('data', 'jillt')
@@ -2342,8 +2390,9 @@ def discover_games(base_dir: Path) -> List[Dict[str, Any]]:
             'id': gid,
             'title': m.get('title', prof['name']),
             'profile': profile,
-            'format': 'jill',
+            'format': fmt,
             'episode': episode,
+            'volume': episode if fmt == 'xargon' else None,
             'data_dir': data_dir,
             'sha': m.get('shapes', prof['sha']),
             'dma': m.get('tiles', prof['dma']),
@@ -2522,6 +2571,9 @@ class JillExtractorApp:
         
         # Boards tab
         self.setup_boards_tab()
+
+        # Tiles tab
+        self.setup_tiles_tab()
         
         # Shapes tab
         self.setup_shapes_tab()
@@ -2541,6 +2593,9 @@ class JillExtractorApp:
         
         # Board viewer
         self.setup_board_viewer()
+
+        # Tile viewer
+        self.setup_tile_viewer()
         
         # Shape viewer
         self.setup_shape_viewer()
@@ -2713,7 +2768,9 @@ class JillExtractorApp:
         v_scroll.grid(row=0, column=1, sticky="ns")
         
         self.board_canvas.config(xscrollcommand=h_scroll.set, yscrollcommand=v_scroll.set)
-        self.board_canvas.bind('<Button-1>', self.on_board_canvas_click)
+        self.board_canvas.bind('<ButtonPress-1>', self.on_board_press)
+        self.board_canvas.bind('<B1-Motion>', self.on_board_drag)
+        self.board_canvas.bind('<ButtonRelease-1>', self.on_board_release)
         self.board_canvas.bind('<Motion>', self.on_board_canvas_motion)
         
         self.show_grid = True
@@ -2723,6 +2780,143 @@ class JillExtractorApp:
         self.tile_info_text = scrolledtext.ScrolledText(frame, height=6, font=('Consolas', 9))
         self.tile_info_text.pack(fill=tk.X, padx=5, pady=5)
     
+    def setup_tiles_tab(self):
+        """Left-side DMA tile list, separate from the shape list."""
+        frame = ttk.Frame(self.left_notebook)
+        self.left_notebook.add(frame, text="Tiles")
+
+        toolbar = ttk.Frame(frame)
+        toolbar.pack(fill=tk.X, padx=5, pady=5)
+        ttk.Button(toolbar, text="Refresh", command=self.refresh_tiles).pack(side=tk.LEFT, padx=2)
+
+        list_frame = ttk.Frame(frame)
+        list_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        scroll = ttk.Scrollbar(list_frame, orient=tk.VERTICAL)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.tile_listbox = tk.Listbox(list_frame, yscrollcommand=scroll.set)
+        self.tile_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scroll.config(command=self.tile_listbox.yview)
+        self.tile_listbox.bind('<<ListboxSelect>>', self.on_tile_select)
+        self.tile_ids: List[int] = []
+
+    def setup_tile_viewer(self):
+        """Right-side tile preview, driven by DMA records not SHA frames."""
+        frame = ttk.Frame(self.right_notebook)
+        self.right_notebook.add(frame, text="Tile Viewer")
+
+        toolbar = ttk.Frame(frame)
+        toolbar.pack(fill=tk.X, padx=5, pady=5)
+        ttk.Label(toolbar, text="Scale:").pack(side=tk.LEFT)
+        self.tile_zoom_var = tk.IntVar(value=8)
+        ttk.Spinbox(toolbar, from_=1, to=16, width=4,
+                    textvariable=self.tile_zoom_var,
+                    command=self.on_tile_zoom_change).pack(side=tk.LEFT, padx=5)
+        self.tile_cutout_var = tk.IntVar(value=1)
+        ttk.Checkbutton(toolbar, text="Cutout", variable=self.tile_cutout_var,
+                        command=self.on_tile_zoom_change).pack(side=tk.LEFT, padx=5)
+
+        canvas_frame = ttk.Frame(frame)
+        canvas_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        self.tile_canvas = tk.Canvas(canvas_frame, highlightthickness=0)
+        self.tile_canvas.pack(fill=tk.BOTH, expand=True)
+        self.tile_canvas.bind('<Configure>', lambda e: self.display_tile())
+
+        self.tile_detail_text = scrolledtext.ScrolledText(frame, height=8,
+                                                          font=('Consolas', 9))
+        self.tile_detail_text.pack(fill=tk.X, padx=5, pady=5)
+
+    def refresh_tiles(self):
+        if not hasattr(self, 'tile_listbox'):
+            return
+        self.tile_listbox.delete(0, tk.END)
+        self.tile_ids = []
+        if not getattr(self, 'dma_file', None):
+            return
+        for rec in self.dma_file.records:
+            self.tile_ids.append(rec.tile_id)
+            self.tile_listbox.insert(tk.END,
+                                     f"{rec.tile_id:04d}  {rec.name:<24}  "
+                                     f"0x{rec.shape_id:04X}  0x{rec.attr:04X}")
+        self.status_var.set(f"Loaded {len(self.tile_ids)} tiles")
+
+    def on_tile_select(self, event=None):
+        sel = self.tile_listbox.curselection()
+        if not sel:
+            return
+        self.current_tile_id = self.tile_ids[sel[0]]
+        self.display_tile()
+
+    def on_tile_zoom_change(self):
+        self.display_tile()
+
+    def _tile_preview_photo(self, shape_id: int, size: int):
+        """Decode one tile shape, optionally over a checkerboard cutout."""
+        if not getattr(self, 'sha_file', None):
+            return None
+        bank = (shape_id >> 8) & 0x3F
+        frame = shape_id & 0xFF
+        img = self.sha_file.decode_frame_to_image(
+            bank, frame, 4,
+            cutout_sky=self.tile_sky_cutout(getattr(self, 'current_tile_id', -1)))
+        if img is None:
+            return None
+        img = img.convert('RGBA')
+        cutout = bool(getattr(self, 'tile_cutout_var', tk.IntVar(value=1)).get())
+        bg = Image.new('RGBA', img.size, (255, 255, 255, 255))
+        if cutout:
+            d = ImageDraw.Draw(bg)
+            for y in range(0, img.height, 8):
+                for x in range(0, img.width, 8):
+                    colour = (48, 48, 48, 255) if ((x // 8 + y // 8) & 1) == 0 else (64, 64, 64, 255)
+                    d.rectangle((x, y, x + 7, y + 7), fill=colour)
+        bg.alpha_composite(img)
+        return ImageTk.PhotoImage(bg.resize((size, size), Image.NEAREST))
+
+    def tile_sky_cutout(self, tile_id: int) -> bool:
+        return tile_id not in XARGON_NO_SKY_CUTOUT
+
+    def shape_sky_cutout(self, entry_idx: int, frame_idx: int) -> bool:
+        for rec in self._dma_links_for_shape(entry_idx, frame_idx):
+            if rec.tile_id in XARGON_NO_SKY_CUTOUT:
+                return False
+        return True
+
+    def display_tile(self):
+        if not hasattr(self, 'tile_canvas') or not getattr(self, 'dma_file', None):
+            return
+        tile_id = getattr(self, 'current_tile_id', 0)
+        rec = self.dma_file.get_record(tile_id)
+        if rec is None:
+            return
+        scale = max(1, min(16, int(self.tile_zoom_var.get())))
+        size = 16 * scale
+        photo = self._tile_preview_photo(rec.shape_id, size)
+        self.tile_canvas.delete("tile")
+        cw = self.tile_canvas.winfo_width()
+        ch = self.tile_canvas.winfo_height()
+        if cw <= 1 or ch <= 1:
+            cw = ch = size
+        if photo:
+            self.tile_photo = photo
+            self.tile_canvas.create_image(cw // 2, ch // 2, anchor=tk.CENTER,
+                                          image=photo, tags="tile")
+        if hasattr(self, 'tile_detail_text'):
+            self.tile_detail_text.delete(1.0, tk.END)
+            detail = (f"Tile ID: {tile_id}\n"
+                      f"Name: {rec.name}\n"
+                      f"Shape: 0x{rec.shape_id:04X} "
+                      f"(bank {(rec.shape_id >> 8) & 0x3F}, "
+                      f"frame {rec.shape_id & 0xFF})\n"
+                      f"Attr/XOR: 0x{rec.attr:04X}\n")
+            self.tile_detail_text.insert(tk.END, detail)
+
+    def select_right_tab(self, name: str):
+        """Select a viewer tab by its label rather than a hard-coded index."""
+        for tab in self.right_notebook.tabs():
+            if self.right_notebook.tab(tab, "text") == name:
+                self.right_notebook.select(tab)
+                return
+
     def setup_shape_viewer(self):
         frame = ttk.Frame(self.right_notebook)
         self.right_notebook.add(frame, text="Shape Viewer")
@@ -2764,7 +2958,10 @@ class JillExtractorApp:
         self._grid_photos = []
         ttk.Checkbutton(toolbar, text="Grid", variable=self.grid_var,
                         command=self.on_grid_toggle).pack(side=tk.LEFT, padx=4)
-        
+        self.shape_cutout_var = tk.IntVar(value=1)
+        ttk.Checkbutton(toolbar, text="Cutout", variable=self.shape_cutout_var,
+                        command=self.on_mode_change).pack(side=tk.LEFT, padx=4)
+
         ttk.Label(toolbar, text="Mode:").pack(side=tk.LEFT, padx=5)
         self.mode_var = tk.IntVar(value=4)
         ttk.Radiobutton(toolbar, text="VGA (8bpp)", variable=self.mode_var, value=4, 
@@ -2965,10 +3162,16 @@ class JillExtractorApp:
         new_w = max(1, int(img_w * scale))
         new_h = max(1, int(img_h * scale))
         
-        cache_key = (entry_idx, frame_idx, mode, new_w, new_h)
+        palette_key = hash(bytes(getattr(self.sha_file, 'vga_palette', ())))
+        cutout_key = bool(getattr(self, 'shape_cutout_var', tk.IntVar(value=1)).get())
+        cache_key = (entry_idx, frame_idx, mode, new_w, new_h, palette_key,
+                     cutout_key)
         photo = self._shape_frame_cache.get(cache_key)
         if photo is None:
-            img = self.sha_file.decode_frame_to_image(entry_idx, frame_idx, mode)
+            img = self.sha_file.decode_frame_to_image(
+                entry_idx, frame_idx, mode,
+                cutout_sky=self.shape_sky_cutout(entry_idx, frame_idx))
+            img = self._cutout_image(img)
             if img is None:
                 self.shape_canvas.delete("sprite")
                 if update_detail:
@@ -2999,6 +3202,7 @@ class JillExtractorApp:
                 detail.append(f"  Opcode: {frame['opcode']}")
                 detail.append(f"  Data length: {len(frame['data'])} bytes")
                 detail.append(f"  Video mode: {'VGA 8bpp' if mode==4 else 'EGA 4bpp' if mode==2 else 'CGA 2bpp'}")
+                detail.extend(self._shape_link_lines(entry_idx, frame_idx))
                 
                 if frame['opcode'] == 0 and frame['data']:
                     detail.append(f"  First 32 bytes: {frame['data'][:32].hex()}")
@@ -3105,7 +3309,10 @@ class JillExtractorApp:
             r, c = divmod(i, cols)
             x0 = c * cell_w
             y0 = r * cell_h
-            img = self.sha_file.decode_frame_to_image(entry_idx, i, mode)
+            img = self.sha_file.decode_frame_to_image(
+                entry_idx, i, mode,
+                cutout_sky=self.shape_sky_cutout(entry_idx, i))
+            img = self._cutout_image(img)
             if img is None:
                 continue
             avail_w = max(1, cell_w - 2 * pad)
@@ -3135,6 +3342,7 @@ class JillExtractorApp:
             detail = [f"Grid view: {n} frame(s), {cols}x{rows}",
                       f"Selected: {frame_idx}  {f['width']}x{f['height']}",
                       "Click a cell to select that frame."]
+            detail.extend(self._shape_link_lines(entry_idx, frame_idx))
             self.shape_detail_text.delete(1.0, tk.END)
             self.shape_detail_text.insert(tk.END, "\n".join(detail))
         self._update_frame_status()
@@ -3303,6 +3511,8 @@ class JillExtractorApp:
                     try:
                         pal_data = Path(pal_path).read_bytes()
                         self.sha_file.set_palette_rgb(pal_data, from_6bit=(max(pal_data) <= 63))
+                        self._shape_frame_cache.clear()
+                        self.tile_images.clear()
                     except Exception:
                         pass
                 extra = ""
@@ -3454,7 +3664,7 @@ class JillExtractorApp:
     
     def on_board_double_click(self, event):
         self.on_board_select(event)
-        self.right_notebook.select(0)  # Switch to board viewer
+        self.select_right_tab("Board Viewer")
     
     def display_board_info(self):
         if not self.current_board:
@@ -3474,6 +3684,12 @@ class JillExtractorApp:
                         f"Emeralds: {p['emeralds']}   Fruit: {board.fruit_count}")
             info.append(f"Inventory ({p['numinv']}): {p['inventory'][:p['numinv']]}")
             info.append(f"Ouched: {p['ouched']}   Score: {p['score']}")
+            sr, sg, sb = board.sky_rgb()
+            fx = next((o for o in board.objects if o.kind == 63), None)
+            theme = fx.state & 0xFF if fx else 255
+            info.append(f"Sky: #{int(sr * 255 / 63):02X}{int(sg * 255 / 63):02X}"
+                        f"{int(sb * 255 / 63):02X}  "
+                        f"(EFFECTS theme {theme}, VGA {sr},{sg},{sb})")
         info.append("")
         info.append("=== Board Header ===")
         h = board.header
@@ -3517,6 +3733,16 @@ class JillExtractorApp:
         
         self.board_canvas.config(scrollregion=(0, 0, map_width, map_height))
         
+        # Xargon tile 0 is entirely palette index 250 (the runtime sky slot).
+        # Fill it with the board's authored sky colour instead of the black
+        # placeholder stored in the .pal file.
+        sky_hex = "#000000"
+        if isinstance(board, XargonBoardFile):
+            sr, sg, sb = board.sky_rgb()
+            sky_hex = "#%02X%02X%02X" % (int(sr * 255 / 63),
+                                         int(sg * 255 / 63),
+                                         int(sb * 255 / 63))
+
         # Draw tile map
         for x in range(128):
             for y in range(64):
@@ -3533,7 +3759,11 @@ class JillExtractorApp:
                 px = x * tile_size
                 py = y * tile_size
                 
-                if img:
+                if isinstance(board, XargonBoardFile) and tile_id == 0:
+                    self.board_canvas.create_rectangle(
+                        px, py, px + tile_size, py + tile_size,
+                        fill=sky_hex, outline='', tags="tiles")
+                elif img:
                     self.board_canvas.create_image(px, py, anchor=tk.NW, image=img, tags="tiles")
                 else:
                     # Fallback: colored rectangle based on tile ID
@@ -3566,7 +3796,8 @@ class JillExtractorApp:
         # shape_id & 0xFF (see re/render_board.py).
         bank = (shape_id >> 8) & 0x3F
         frame = shape_id & 0xFF
-        cache_key = (bank, frame, size)
+        palette_key = hash(bytes(getattr(self.sha_file, 'vga_palette', ())))
+        cache_key = (bank, frame, size, palette_key)
         if cache_key in self.tile_images:
             return self.tile_images[cache_key]
         
@@ -3622,6 +3853,69 @@ class JillExtractorApp:
         self.show_objects = not self.show_objects
         self.draw_board()
     
+    def on_board_press(self, event):
+        if not self.current_board:
+            return
+        zoom = self.zoom_var.get()
+        tile_size = int(16 * zoom)
+        self._sel_start = (int(self.board_canvas.canvasx(event.x) // tile_size),
+                           int(self.board_canvas.canvasy(event.y) // tile_size))
+        self.board_canvas.delete("selection")
+
+    def on_board_drag(self, event):
+        if not getattr(self, '_sel_start', None) or not self.current_board:
+            return
+        zoom = self.zoom_var.get()
+        tile_size = int(16 * zoom)
+        cur = (int(self.board_canvas.canvasx(event.x) // tile_size),
+               int(self.board_canvas.canvasy(event.y) // tile_size))
+        sx, sy = self._sel_start
+        self.board_canvas.delete("selection")
+        self.board_canvas.create_rectangle(
+            min(sx, cur[0]) * tile_size, min(sy, cur[1]) * tile_size,
+            (max(sx, cur[0]) + 1) * tile_size,
+            (max(sy, cur[1]) + 1) * tile_size,
+            outline="#ffcc00", width=2, tags="selection")
+
+    def on_board_release(self, event):
+        if not getattr(self, '_sel_start', None) or not self.current_board:
+            return
+        zoom = self.zoom_var.get()
+        tile_size = int(16 * zoom)
+        cur = (int(self.board_canvas.canvasx(event.x) // tile_size),
+               int(self.board_canvas.canvasy(event.y) // tile_size))
+        sx, sy = self._sel_start
+        self._sel_start = None
+        self.board_canvas.delete("selection")
+        if cur == (sx, sy):
+            self.on_board_canvas_click(event)
+            return
+        self.list_board_area(sx, sy, cur[0], cur[1])
+
+    def list_board_area(self, x0: int, y0: int, x1: int, y1: int):
+        x0, x1 = max(0, min(x0, x1)), min(127, max(x0, x1))
+        y0, y1 = max(0, min(y0, y1)), min(63, max(y0, y1))
+        counts = {}
+        for c in range(x0, x1 + 1):
+            for r in range(y0, y1 + 1):
+                tid = self.current_board.get_tile_at(c, r)
+                counts[tid] = counts.get(tid, 0) + 1
+        info = [f"Area ({x0},{y0}) - ({x1},{y1}): "
+                f"{len(counts)} distinct tile(s)"]
+        for tid in sorted(counts):
+            info.append(f"  tile {tid:04d} (0x{tid:04X}) x{counts[tid]}: "
+                        f"{self._tile_info_line(tid)}")
+        info.append("")
+        info.append("Objects in area:")
+        for i, obj in enumerate(self.current_board.objects):
+            oc = obj.x // 16
+            orow = obj.y // 16
+            if x0 <= oc <= x1 and y0 <= orow <= y1:
+                info.append(f"  [{i}] {obj.get_kind_name()} (kind {obj.kind}) "
+                            f"at ({obj.x},{obj.y})")
+        self.tile_info_text.delete(1.0, tk.END)
+        self.tile_info_text.insert(tk.END, "\n".join(info))
+
     def on_board_canvas_click(self, event):
         if not self.current_board:
             return
@@ -3641,6 +3935,7 @@ class JillExtractorApp:
             info.append(f"  Flags: 0x{flags:02X} ({'Blocking' if flags & 3 else 'Open'})")
             if dma_rec:
                 info.append(f"  DMA Record: shape=0x{dma_rec.shape_id:04X}, attr=0x{dma_rec.attr:04X}, name='{dma_rec.name}'")
+                info.append(f"  {self._tile_info_line(tile_id)}")
             
             # Check objects at this position
             info.append("")
@@ -3862,6 +4157,39 @@ class JillExtractorApp:
         
         self.status_var.set(f"Extracted {count} shape frames to {out_dir}")
     
+    def _tile_info_line(self, tile_id: int) -> str:
+        """One extractor-style line for a tile's linked shape."""
+        rec = self.dma_file.get_record(tile_id) if getattr(self, 'dma_file', None) else None
+        if rec is None:
+            return f"shape - frame - shapename <no DMA record>"
+        bank = (rec.shape_id >> 8) & 0x3F
+        frame = rec.shape_id & 0xFF
+        return f"shape {bank} frame 0x{frame:02X} shapename {rec.name!r}"
+
+    def _dma_links_for_shape(self, entry_idx: int, frame_idx: int):
+        """DMA tile records whose shape id resolves to this SHA entry/frame."""
+        links = []
+        if not getattr(self, 'dma_file', None):
+            return links
+        for rec in self.dma_file.records:
+            if ((rec.shape_id >> 8) & 0x3F) == entry_idx and \
+               (rec.shape_id & 0xFF) == frame_idx:
+                links.append(rec)
+        return links
+
+    def _shape_link_lines(self, entry_idx: int, frame_idx: int,
+                          limit: int = 24):
+        links = self._dma_links_for_shape(entry_idx, frame_idx)
+        if not links:
+            return []
+        lines = [f"  DMA links ({len(links)}):"]
+        for rec in links[:limit]:
+            lines.append(f"    tile {rec.tile_id:04d}  {self._tile_info_line(rec.tile_id)}  "
+                         f"attr=0x{rec.attr:04X}")
+        if len(links) > limit:
+            lines.append(f"    ... and {len(links) - limit} more")
+        return lines
+
     def refresh_shapes(self):
         self.shape_listbox.delete(0, tk.END)
         if not self.sha_file:
@@ -3881,7 +4209,7 @@ class JillExtractorApp:
         idx = selection[0]
         if self.sha_file and self.sha_file.entries[idx]:
             if hasattr(self, 'right_notebook'):
-                self.right_notebook.select(1)  # Shape Viewer
+                self.select_right_tab("Shape Viewer")
             entry = self.sha_file.entries[idx]
             if getattr(self, 'anim_playing', False):
                 self.stop_animation()
@@ -3921,6 +4249,11 @@ class JillExtractorApp:
         if entry.trailing_frame:
             tf = entry.trailing_frame
             info.append(f"  Trailing frame: {tf['width']}x{tf['height']} opcode={tf['opcode']}")
+        try:
+            frame_idx = int(self.frame_var.get())
+        except Exception:
+            frame_idx = 0
+        info.extend(self._shape_link_lines(entry_idx, frame_idx))
         
         self.shape_info_text.delete(1.0, tk.END)
         self.shape_info_text.insert(tk.END, '\n'.join(info))
@@ -3980,6 +4313,22 @@ class JillExtractorApp:
             self._update_frame_status()
             self.draw_shape(idx, frame)
     
+    def _cutout_image(self, img):
+        """Composite an RGBA frame over a checkerboard (or solid background)."""
+        if img is None:
+            return None
+        img = img.convert('RGBA')
+        cutout = bool(getattr(self, 'shape_cutout_var', tk.IntVar(value=1)).get())
+        bg = Image.new('RGBA', img.size, (255, 255, 255, 255))
+        if cutout:
+            d = ImageDraw.Draw(bg)
+            for y in range(0, img.height, 8):
+                for x in range(0, img.width, 8):
+                    colour = (48, 48, 48, 255) if ((x // 8 + y // 8) & 1) == 0 else (64, 64, 64, 255)
+                    d.rectangle((x, y, x + 7, y + 7), fill=colour)
+        bg.alpha_composite(img)
+        return bg
+
     def on_mode_change(self):
         idx = self._selected_shape_index()
         if idx is None:
@@ -4251,7 +4600,7 @@ class JillExtractorApp:
         if not selection:
             return
         if hasattr(self, 'right_notebook'):
-            self.right_notebook.select(2)  # Sound Viewer
+            self.select_right_tab("Sound Viewer")
         idx = selection[0]
         text = self.sound_listbox.get(idx)
         

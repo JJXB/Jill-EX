@@ -52,7 +52,9 @@ PS4Toolchain - "%OO\_PS4\_TOOLCHAIN%"
 
 \--PSP--
 
-PSPSDK - "D:\Apps\PSPSDK"
+PSPSDK - "D:\Apps\PSPSDK" (Windows reference; build_psp.cmd uses WSL2 instead)
+
+PSPSDK-WSL - "~/pspdev" in WSL2 Ubuntu (psp-gcc 15.2.0, SDL2 2.32.10 with native PSP video/audio/joystick drivers); override with PSPDEV
 
 \--XBOX--
 

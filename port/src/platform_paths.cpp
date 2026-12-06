@@ -25,6 +25,9 @@ const char kDataRoot[] = "/data/JillEX";
 // Vita has no writable system partition: the app mounts at ux0:app/<TITLEID>
 // and every mutable file belongs under ux0:data.
 const char kDataRoot[] = "ux0:data/JillEX";
+#elif defined(JILL_PSP)
+// Selected at start-up: ms0: on PSP-1000/2000/3000, ef0: on PSP Go.
+// No constant here; psp_data_root() below probes for the existing folder.
 #elif defined(JILL_XBOX)
 // The Xbox build reads jill.ini and the game folders from the folder it is
 // launched from: the disc root (D:\) for an XISO, or a folder on the hard
@@ -95,6 +98,32 @@ std::string android_data_root() {
 }
 #endif
 
+#ifdef JILL_PSP
+// The PSP names its Memory Stick "ms0:" and the PSP Go's internal flash "ef0:".
+// Pick the one that already has an install, otherwise default to the Memory
+// Stick.  Probing jill.ini is enough: without it there is no configuration to
+// load and ensure_data_root() creates an empty JillEX folder.
+std::string psp_data_root() {
+    static const char* const kRoots[] = {"ms0:/JillEX", "ef0:/JillEX"};
+    for (const char* root : kRoots) {
+        const std::string ini = std::string(root) + "/jill.ini";
+        std::FILE* f = std::fopen(ini.c_str(), "r");
+        if (f != nullptr) {
+            std::fclose(f);
+            return root;
+        }
+    }
+    // A data folder may exist without jill.ini (first run / interrupted copy).
+    std::error_code ec;
+    for (const char* root : kRoots) {
+        if (jill_fs::is_directory(root, ec)) {
+            return root;
+        }
+    }
+    return kRoots[0];
+}
+#endif
+
 bool is_absolute_path(const std::string& p) {
     if (p.empty()) {
         return false;
@@ -106,10 +135,11 @@ bool is_absolute_path(const std::string& p) {
     if (p.size() >= 2 && p[1] == ':') {
         return true;
     }
-#ifdef JILL_VITA
+#if defined(JILL_VITA) || defined(JILL_PSP)
     // Vita device prefixes put the colon later: "ux0:", "ur0:", "uma0:",
-    // "imc0:", "app0:", "savedata0:".  Without this, resolve() prepends the
-    // data root to a path that already has it (ux0:data/JillEX/ux0:data/...).
+    // "imc0:", "app0:", "savedata0:".  PSP uses "ms0:", "ef0:", "host0:" and
+    // "disc0:".  Without this, resolve() prepends the data root to a path that
+    // already has it (ms0:/JillEX/ms0:/JillEX/...).
     const std::string::size_type colon = p.find(':');
     if (colon >= 2 && colon <= 8) {
         return true;
@@ -131,6 +161,8 @@ bool is_ps4() {
 const std::string& data_root() {
 #ifdef JILL_ANDROID
     static const std::string root = android_data_root();
+#elif defined(JILL_PSP)
+    static const std::string root = psp_data_root();
 #elif defined(JILL_XBOX)
     static const std::string root = xbox_data_root();
 #else
@@ -202,7 +234,7 @@ bool log_open(const std::string& path) {
 
 void trace(const char* fmt, ...) {
 #if !defined(JILL_PS4) && !defined(JILL_VITA) && !defined(JILL_ANDROID) && \
-    !defined(JILL_XBOX)
+    !defined(JILL_XBOX) && !defined(JILL_PSP)
     // Desktop stays quiet unless explicitly asked.
     if (std::getenv("JILL_TRACE") == nullptr) {
         return;

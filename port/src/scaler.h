@@ -11,6 +11,7 @@
 //   1 FRACTIONAL nearest per axis, non-integer uniform scale
 //   2 VERTICAL   nearest horizontally, bilinear vertically
 //   3 BILINEAR   bilinear on both axes
+//   4 FILL       stretch to every pixel of the output (4:3 handheld panels)
 //
 // The fit is always uniform (aspect preserving), so fractional/vertical modes
 // fill the height and pillarbox on 16:9 targets.  320x200 is 1.6:1, so a
@@ -29,6 +30,7 @@ enum Mode {
     kFractional = 1,
     kVertical = 2,
     kFull = 3,
+    kFill = 4,
 };
 
 struct Fit {
@@ -41,6 +43,13 @@ struct Fit {
 inline Fit compute_fit(int src_w, int src_h, int dst_w, int dst_h, int mode) {
     Fit f{};
     if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
+        return f;
+    }
+    if (mode == kFill) {
+        // Intentionally non-uniform: fill the whole panel, e.g. 320x200 on a
+        // 1280x960 4:3 handheld instead of pillarboxing to 1280x800.
+        f.w = dst_w;
+        f.h = dst_h;
         return f;
     }
     if (mode == kInteger) {

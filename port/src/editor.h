@@ -53,7 +53,9 @@ public:
         ObjectProps,
         Presets,
         Menu,
-        Minimap
+        Minimap,
+        GridSize,
+        ResizeMode
     };
 
     // Load board data from the already-initialised engine.  Returns false when
@@ -117,7 +119,7 @@ public:
     bool overlay_open() const {
         return show_tiles_ || show_objects_ || show_help_ || show_info_ ||
                show_files_ || show_menu_ || show_props_ || show_presets_ ||
-               show_game_confirm_ || text_input_active_;
+               show_obj_doc_ || show_game_confirm_ || text_input_active_;
     }
 
     // `alpha` is only used by the playtest view (board interpolation).
@@ -135,6 +137,12 @@ private:
     int tile_at(int col, int row) const;
     int object_at(int wx, int wy) const;
     void move_cursor(int dx, int dy);
+    // Snap a world pixel to the active grid step and clamp into the board.
+    int snap_grid(int v) const;
+    void set_cursor_pixels(int wx, int wy);
+    void sync_cursor_cell();
+    void cycle_cursor_size();
+    void resize_selected(int dx, int dy, Engine& engine);
     // Clamp the cursor cell into the camera rect after a camera pan, so the
     // highlight never scrolls out of view (fast pan / stick scroll).
     void keep_cursor_in_view();
@@ -175,6 +183,8 @@ private:
     void page_palettes(int delta);
 
     void open_object_props(Engine& engine);
+    void open_object_doc();
+    void draw_object_doc(Framebuffer& fb, Engine& engine);
     void adjust_object_field(int delta, Engine& engine);
     void activate_prop_field(Engine& engine);
     void link_trigger(Engine& engine);
@@ -254,6 +264,9 @@ private:
     int cursor_row_ = 0;
     int cursor_wx_ = 0;
     int cursor_wy_ = 0;
+    // Pixel grid for the cursor and object placement/movement: 4, 8 or 16.
+    int cursor_size_ = 16;
+    bool resize_mode_ = false;  // Select mode: arrows/drag resize, not move
 
     bool left_down_ = false;
     bool right_down_ = false;
@@ -292,6 +305,8 @@ private:
     bool show_files_ = false;
     bool show_menu_ = false;
     bool show_props_ = false;
+    bool show_obj_doc_ = false;  // per-kind properties documentation popup
+    int obj_doc_scroll_ = 0;
     bool show_game_confirm_ = false;
     bool show_presets_ = false;
     int menu_sel_ = 0;

@@ -74,7 +74,8 @@ void set_pad_keyboard_enabled(bool on);
 // True on targets where the in-game keyboard should be used instead of
 // SDL_StartTextInput / a platform IME.
 inline bool controller_only() {
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_VITA)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_VITA) || \
+    defined(JILL_PSP)
     return true;
 #else
     return pad_keyboard_enabled();
@@ -84,7 +85,8 @@ inline bool controller_only() {
 // True on console/handheld targets where the Noisemaker page should get a pad
 // grid instead of relying on keyboard scancodes.
 inline bool pad_noisemaker() {
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_VITA)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_VITA) || \
+    defined(JILL_PSP)
     return true;
 #else
     return false;

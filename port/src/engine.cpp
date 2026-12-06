@@ -294,7 +294,8 @@ bool Engine::load_board(const std::string& name, std::string& err,
     page_open_ = false;
     page_number_ = 0;
     page_scroll_ = 0;
-    apple_hint_ = false;
+    // "APPLES GIVE YOU HEALTH" is a first-activation tip: unlike the other
+    // hints, it is not reset on a level load, so it never repeats.
     switch_hint_ = false;
     knight_hint_ = false;
     elev_hint_ = false;
@@ -763,9 +764,12 @@ void Engine::tile_hook(int col, int row, int mode) {
             player_kill(0x10, 1);
             return;
         }
-        // Splash once per entry, not every 10 frames while wading.  The
-        // previous tick's contact is latched by player_update().
-        if (!water_contact_prev_) {
+        // Fish/frog forms swim: water cannot hurt them, so it must not play
+        // the repeated hurt/splash cue either.  Other forms splash once per
+        // entry, not every 10 frames while wading; the previous tick's
+        // contact is latched by player_update().
+        const int form = objects_[0].kind;
+        if (form != 0x36 && form != 0x39 && !water_contact_prev_) {
             sound(2, 4);
         }
         water_contact_ = true;
@@ -917,6 +921,11 @@ void Engine::update_pass() {
         // objects so they can pass in front of it.
         if (o.kind == 20 || o.kind == 21 || o.kind == 32) {
             return -0x10000;
+        }
+        // Floating score digits are HUD-like feedback: draw them above every
+        // other world object/tile regardless of their rising y position.
+        if (o.kind == 27) {
+            return 0x10000;
         }
         return static_cast<int>(o.y);
     };
@@ -2345,10 +2354,12 @@ bool Engine::on_hit(int a, int b) {
                 if (o.w > 0x18) {
                     o.w -= 8;
                 }
+                // Play the damage sound on every segment hit, including the
+                // final one (killaward itself is silent and only adds the 35
+                // points via a score popup).
+                sound(3, 0x1F);
                 if (o.w <= 0x18) {
                     killaward(a);
-                } else {
-                    sound(3, 0x1F);
                 }
                 return true;
             }
@@ -2833,9 +2844,13 @@ void Engine::render_at(Framebuffer& fb, int x, int y, bool with_hud) {
         const BoardObject& oa = objects_[static_cast<size_t>(a)];
         const BoardObject& ob = objects_[static_cast<size_t>(b)];
         const auto layer = [](const BoardObject& o) {
-            return (o.kind == 20 || o.kind == 21 || o.kind == 32)
-                       ? -0x10000
-                       : static_cast<int>(o.y);
+            if (o.kind == 20 || o.kind == 21 || o.kind == 32) {
+                return -0x10000;
+            }
+            if (o.kind == 27) {
+                return 0x10000;  // score popups over other objects
+            }
+            return static_cast<int>(o.y);
         };
         return layer(oa) < layer(ob);
     });
@@ -4882,22 +4897,30 @@ void Engine::draw_object(int i, Framebuffer& fb) {
                 buf[n++] = static_cast<char>('0' + (v % 10));
                 v /= 10;
             } while (v != 0 && n < 11);
-            // Enhancement: the floating score blinks and cycles through bright
-            // palette pairs, one pair per digit, so it stands out from the
-            // board art.  The glyphs use palette entries 1 and 3.
+            // Enhancement: the floating score blinks and every digit cycles
+            // through all four bright palette pairs.  The font frames use
+            // palette 1 for the stroke and 3 for the background box; index 3
+            // must be skipped just like draw_shape_text(), otherwise every
+            // digit is painted on an opaque coloured square.
             static const uint8_t kPairs[4][2] = {
                 {11, 3},   // light cyan / cyan
                 {14, 12},  // yellow / light red
                 {10, 2},   // light green / green
                 {13, 5},   // light magenta / magenta
             };
-            const int phase = (o.p13 + frame_) / 2;
+            // p13 counts down while frame_ counts up, so their sum is constant:
+            // use frame_ alone or the popup never actually flashes.
+            const int phase = frame_ / 2;
             if ((phase & 3) == 3) {
                 return;  // blink off one frame in four
             }
             for (int d = 0; d < n; ++d) {
                 int digit = buf[n - 1 - d] - '0';
-                const uint8_t* pair = kPairs[(phase / 4 + d) & 3];
+                // Offset by the digit position so every glyph takes its own
+                // colour, and advance with phase so each one cycles through
+                // all four pairs during the popup's lifetime.
+                const uint8_t* pair = kPairs[(phase + d) & 3];
+                const uint8_t colour = pair[phase & 1];
                 const ShapeFrame* f = shape_frame(4, digit);
                 if (!f) {
                     continue;
@@ -4906,11 +4929,10 @@ void Engine::draw_object(int i, Framebuffer& fb) {
                     for (int sx = 0; sx < f->w; ++sx) {
                         const uint8_t c =
                             f->px[static_cast<size_t>(sy) * f->w + sx];
-                        if (c == 0) {
-                            continue;
+                        if (c == 0 || c == 3) {
+                            continue;  // transparent: no background square
                         }
-                        fb.put(x + d * 4 + sx, y + sy,
-                               c == 1 ? pair[0] : pair[1]);
+                        fb.put(x + d * 4 + sx, y + sy, colour);
                     }
                 }
             }

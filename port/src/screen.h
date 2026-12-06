@@ -27,6 +27,16 @@ public:
     // pixel order, so they can blit the buffer without a channel swap.
     virtual void present(const uint32_t* argb, int w, int h) = 0;
 
+    // Direct 8-bit frame presentation with a palette lookup (PSP).  Backends
+    // that do not implement it leave this as a no-op.
+    virtual void present_indexed(const uint8_t* px, int w, int h,
+                                 const uint8_t* palette) {
+        (void)px;
+        (void)w;
+        (void)h;
+        (void)palette;
+    }
+
     // True when the backend's present() takes the frame with R/B swapped
     // (Vita's GXM texture format).  The palette expansion then writes the
     // swap directly, saving a full-frame pass on weak CPUs.
@@ -93,3 +103,5 @@ std::unique_ptr<Screen> create_screen_gl();
 std::unique_ptr<Screen> create_screen_videoout();
 // Vita libvita2d presentation (hardware GXM texture blit).
 std::unique_ptr<Screen> create_screen_vita2d();
+// PSP direct framebuffer presentation (sceDisplay, no SDL video).
+std::unique_ptr<Screen> create_screen_psp();

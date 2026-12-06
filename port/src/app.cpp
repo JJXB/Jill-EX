@@ -44,6 +44,12 @@
 #include <unistd.h>
 #endif
 
+#ifdef JILL_PSP
+#include <pspkernel.h>
+
+#include "../psp/psp_pad.h"
+#endif
+
 #ifdef JILL_VITA
 #include "../vita/vita_ime.h"
 #endif
@@ -57,6 +63,10 @@ namespace {
 // Stereo output is currently disabled entirely.  The rendering code is kept
 // for a future revisit, but no menu/CLI/config path can turn it on.
 constexpr bool kStereoEnabled = false;
+
+// Android on-screen controls can be switched off for handhelds with physical
+// buttons.  Set from Options at run_sdl() startup so menu labels can read it.
+bool g_touch_enabled = true;
 
 std::string upper_ascii(const char* s);
 std::string player_look_name(const std::vector<GameDef>& games, int look);
@@ -92,7 +102,7 @@ void compose_stereo(Framebuffer& out, const Framebuffer& left,
     }
 }
 
-#if defined(JILL_PS4) || defined(JILL_XBOX)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
 // --- console debug overlay --------------------------------------------------
 struct PerfStats {
     double fps = 0.0;
@@ -375,6 +385,7 @@ void filter_crt(std::vector<uint32_t>& argb, int w, int h) {
 }
 
 // Expand the 8-bit frame with a cached 256-colour lookup table.  The old loop
+#if !defined(JILL_PSP)
 // did three palette reads and shifts per pixel; this rebuilds a table only
 // when the palette itself changes (board loads, story pages, splash art).
 // `bgr` writes the channel order the Vita's GXM texture expects directly,
@@ -402,6 +413,7 @@ void expand_palette(const uint8_t* pal, const std::vector<uint8_t>& px,
         argb[i] = lut[px[i]];
     }
 }
+#endif  // !JILL_PSP
 
 int run_headless(Engine& engine, const Options& opt) {
     std::printf("%s\n", engine.status().c_str());
@@ -767,6 +779,81 @@ void ps4_pad_emit(const Ps4PadState& prev, const Ps4PadState& now) {
 }
 #endif
 
+#ifdef JILL_PSP
+// Current native pad state, refreshed once per frame by the main loop.  SDL's
+// PSP joystick driver has no game-controller mapping, so button edges are
+// converted into SDL controller events exactly as on PS4; that makes every
+// menu, text-page and editor path work with the PSP buttons.
+PspPadState g_psp_pad;
+
+void psp_push_button(int button, bool down) {
+    SDL_Event out;
+    SDL_zero(out);
+    out.type = down ? SDL_CONTROLLERBUTTONDOWN : SDL_CONTROLLERBUTTONUP;
+    out.cbutton.type = out.type;
+    out.cbutton.timestamp = SDL_GetTicks();
+    out.cbutton.which = 0;
+    out.cbutton.button = static_cast<Uint8>(button);
+    out.cbutton.state = down ? SDL_PRESSED : SDL_RELEASED;
+    SDL_PushEvent(&out);
+}
+
+void psp_pad_emit(const PspPadState& prev, const PspPadState& now) {
+    struct Edge {
+        bool now_on;
+        bool prev_on;
+        int button;
+    };
+    const Edge edges[] = {
+        {now.up, prev.up, SDL_CONTROLLER_BUTTON_DPAD_UP},
+        {now.down, prev.down, SDL_CONTROLLER_BUTTON_DPAD_DOWN},
+        {now.left, prev.left, SDL_CONTROLLER_BUTTON_DPAD_LEFT},
+        {now.right, prev.right, SDL_CONTROLLER_BUTTON_DPAD_RIGHT},
+        {now.cross, prev.cross, SDL_CONTROLLER_BUTTON_A},
+        {now.circle, prev.circle, SDL_CONTROLLER_BUTTON_B},
+        {now.square, prev.square, SDL_CONTROLLER_BUTTON_X},
+        {now.triangle, prev.triangle, SDL_CONTROLLER_BUTTON_Y},
+        {now.l1, prev.l1, SDL_CONTROLLER_BUTTON_LEFTSHOULDER},
+        {now.r1, prev.r1, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER},
+        {now.start, prev.start, SDL_CONTROLLER_BUTTON_START},
+        {now.select, prev.select, SDL_CONTROLLER_BUTTON_BACK},
+    };
+    for (const Edge& e : edges) {
+        if (e.now_on == e.prev_on) {
+            continue;
+        }
+        psp_push_button(e.button, e.now_on);
+    }
+}
+
+// The editor moves its cursor on key-down events.  The PSP has no SDL keyboard
+// auto-repeat, so held D-pad directions need synthetic repeats; otherwise a
+// held direction only takes one step, which reads as "the buttons do nothing".
+void psp_pad_repeat(const PspPadState& prev, bool editor_mode) {
+    if (!editor_mode) {
+        return;
+    }
+    static Uint32 last_repeat = 0;
+    const Uint32 now = SDL_GetTicks();
+    if (now - last_repeat < 45) {
+        return;
+    }
+    last_repeat = now;
+    if (prev.up && g_psp_pad.up) {
+        psp_push_button(SDL_CONTROLLER_BUTTON_DPAD_UP, true);
+    }
+    if (prev.down && g_psp_pad.down) {
+        psp_push_button(SDL_CONTROLLER_BUTTON_DPAD_DOWN, true);
+    }
+    if (prev.left && g_psp_pad.left) {
+        psp_push_button(SDL_CONTROLLER_BUTTON_DPAD_LEFT, true);
+    }
+    if (prev.right && g_psp_pad.right) {
+        psp_push_button(SDL_CONTROLLER_BUTTON_DPAD_RIGHT, true);
+    }
+}
+#endif
+
 bool pad_button(SDL_GameController* gc, const Bindings& b, int action) {
     return gc && b.pad[action] >= 0 &&
            SDL_GameControllerGetButton(
@@ -917,6 +1004,25 @@ void poll_input(const uint8_t* keys, const Bindings& b,
     }
     jump = jump || g_ps4_pad.cross;
     throw_btn = throw_btn || g_ps4_pad.square;
+#endif
+
+#ifdef JILL_PSP
+    // Native sceCtrl state (the sticks are already normalised to -1..1).
+    const float dzp = static_cast<float>(deadzone_percent) / 100.0f;
+    if (g_psp_pad.left || g_psp_pad.stick_x < -dzp) {
+        --h;
+    }
+    if (g_psp_pad.right || g_psp_pad.stick_x > dzp) {
+        ++h;
+    }
+    if (g_psp_pad.up || g_psp_pad.stick_y < -dzp) {
+        --v;
+    }
+    if (g_psp_pad.down || g_psp_pad.stick_y > dzp) {
+        ++v;
+    }
+    jump = jump || g_psp_pad.cross;
+    throw_btn = throw_btn || g_psp_pad.square;
 #endif
 
 #ifdef JILL_ANDROID
@@ -1548,7 +1654,8 @@ bool menu_open(const Menu& m) { return m.screen != MenuScreen::Closed; }
 constexpr int kOptionsMusicRow = 8;
 #ifdef JILL_ANDROID
 constexpr int kOptionsTouchRow = 9;
-constexpr int kOptionsBackRow = 10;
+constexpr int kOptionsTouchEnableRow = 10;
+constexpr int kOptionsBackRow = 11;
 #else
 constexpr int kOptionsBackRow = 9;
 #endif
@@ -1749,7 +1856,7 @@ struct VideoSettings {
     bool interpolate = true;  // high-framerate smoothing (needs high_fps > 0)
     bool fps_counter = false; // frame-rate counter overlay
     int filter = 0;      // 0 none, 1 smooth (light blur), 2 CRT
-    int scaler = 0;      // 0 integer, 1 fractional, 2 vertical, 3 bilinear
+    int scaler = 0;      // 0 integer, 1 fractional, 2 vertical, 3 bilinear, 4 fill
     int stereo = 0;      // 0 off, 1 row-interlaced, 2 half-width SBS
     int stereo_depth = 2;  // per-eye horizontal separation in source pixels
     int stereo_convergence = 0;  // common inward pull for both eyes
@@ -1757,7 +1864,7 @@ struct VideoSettings {
 
 // Presentation rates.  The world always ticks at 18.2065 Hz; these only change
 // how often the already-ticked frame is presented.
-const int kHighFps[] = {0, 60, 90, 120, 144};
+const int kHighFps[] = {0, 36, 60, 90, 120, 144};
 constexpr int kHighFpsCount =
     static_cast<int>(sizeof(kHighFps) / sizeof(kHighFps[0]));
 
@@ -1783,6 +1890,7 @@ const char* scaler_name(int scaler) {
         case 1: return "FRACTIONAL NEAREST";
         case 2: return "VERTICAL BILINEAR";
         case 3: return "FULL BILINEAR";
+        case 4: return "FILL (4:3 HANDHELD)";
         default: return "INTEGER";
     }
 }
@@ -2148,6 +2256,7 @@ std::vector<std::string> menu_items(const Menu& m, bool started,
                 v.push_back("HIGH SCORES");
                 v.push_back("OPTIONS");
                 v.push_back("NOISEMAKER");
+                v.push_back("JILL MAKER");
                 v.push_back("QUIT TO MAIN MENU");
                 v.push_back("QUIT");
             } else {
@@ -2272,6 +2381,8 @@ std::vector<std::string> menu_items(const Menu& m, bool started,
 #ifdef JILL_ANDROID
             return {"HUD", "VIDEO", "SOUND", "CHEATS", "CONTROLS", "MENUS",
                     "GAMEPLAY", "ASSETS", "MUSIC PLAYER", "TOUCH CONTROLS",
+                    std::string("ON-SCREEN PAD: ") +
+                        (g_touch_enabled ? "ON" : "OFF"),
                     "BACK"};
 #else
             return {"HUD", "VIDEO", "SOUND", "CHEATS", "CONTROLS", "MENUS",
@@ -3588,6 +3699,7 @@ bool start_demo(Engine& engine, const std::vector<GameDef>& games,
 
 int run_sdl(const Options& opt, Engine& engine,
             const std::vector<GameDef>& games) {
+    g_touch_enabled = opt.touch;
     jill_paths::trace("startup: run_sdl enter");
     // Let SDL drive Xbox pads through XInput and legacy pads through the
     // DirectInput path (both hints default to on; set them explicitly).
@@ -3604,6 +3716,9 @@ int run_sdl(const Options& opt, Engine& engine,
     // The Vita screen is libvita2d; SDL is only used for events, the pad and
     // audio, so SDL video must stay uninitialised (vita2d owns GXM/display).
     const bool want_sdl_video = false;
+#elif defined(JILL_PSP)
+    // SDL video is not used at all: port/psp/screen_psp.cpp owns the display.
+    const bool want_sdl_video = false;
 #elif defined(JILL_PS4)
     std::string backend = opt.renderer.empty() ? "auto" : opt.renderer;
     const bool emulator = jill_paths::exists("/hostapp");
@@ -3619,6 +3734,14 @@ int run_sdl(const Options& opt, Engine& engine,
 #ifdef JILL_PS4
     const Uint32 sdl_subsystems = (want_sdl_video ? SDL_INIT_VIDEO : 0) |
                                   SDL_INIT_EVENTS;
+#elif defined(JILL_PSP)
+    // Initialise the controller subsystem so injected SDL_CONTROLLERBUTTON*
+    // events are unconditionally routed, but do not open SDL's PSP joystick
+    // below: it has no game-controller mapping and its raw button order would
+    // feed a second, wrong copy of every button into play.
+    const Uint32 sdl_subsystems = (want_sdl_video ? SDL_INIT_VIDEO : 0) |
+                                  SDL_INIT_EVENTS | SDL_INIT_GAMECONTROLLER |
+                                  SDL_INIT_JOYSTICK;
 #elif defined(JILL_VITA)
     const Uint32 sdl_subsystems =
         (want_sdl_video ? SDL_INIT_VIDEO : 0) | SDL_INIT_TIMER |
@@ -3689,11 +3812,17 @@ int run_sdl(const Options& opt, Engine& engine,
         jill_paths::trace("pad: no controller at startup");
     }
 #endif
+#ifdef JILL_PSP
+    if (!psp_pad_init()) {
+        jill_paths::trace("pad: sceCtrl init failed");
+    }
+#endif
 
     VideoSettings video;
     video.mode = opt.fullscreen ? 1 : opt.window_mode;
-#ifdef JILL_VITA
-    video.mode = 2;  // the Vita panel is always borderless fullscreen
+#if defined(JILL_VITA) || defined(JILL_PSP)
+    // Both handheld panels are always borderless fullscreen.
+    video.mode = 2;
 #endif
     video.scale = opt.scale;
     video.resolution = opt.resolution;
@@ -3754,6 +3883,8 @@ int run_sdl(const Options& opt, Engine& engine,
 #else
 #ifdef JILL_VITA
     screen = create_screen_vita2d();
+#elif defined(JILL_PSP)
+    screen = create_screen_psp();
 #else
     screen = create_screen_sdl();
 #endif
@@ -4083,6 +4214,11 @@ int run_sdl(const Options& opt, Engine& engine,
         if (controller || joystick) {
             return;
         }
+#ifdef JILL_PSP
+        // sceCtrl is the only input source; SDL's PSP joystick has no mapping
+        // and its raw button indices differ from the D-pad/Cross layout.
+        return;
+#endif
 #ifdef JILL_VITA
         jill_paths::trace("pad: %d joystick device(s)", SDL_NumJoysticks());
         for (int i = 0; i < SDL_NumJoysticks(); ++i) {
@@ -4387,6 +4523,21 @@ int run_sdl(const Options& opt, Engine& engine,
         if (sel < 0 || sel >= n) {
             sel = 0;
         }
+        // Paged lists: D-pad left/right flips a whole page of ten rows.  This
+        // is the pad equivalent of PageUp/PageDown and makes long Jill Maker
+        // board lists reachable on the PSP without a keyboard.
+        if ((nav == 3 || nav == 4) && n > 10 &&
+            (menu.screen == MenuScreen::Main ||
+             menu.screen == MenuScreen::EditorSelect ||
+             menu.screen == MenuScreen::EditorBoards ||
+             menu.screen == MenuScreen::CustomLevels)) {
+            constexpr int kPageRows = 10;
+            const int pages = (n + kPageRows - 1) / kPageRows;
+            int page = sel / kPageRows;
+            page = (page + (nav == 3 ? -1 : 1) + pages) % pages;
+            sel = page * kPageRows;
+            return;
+        }
         auto toggle_option = [&]() {
             if (menu.screen == MenuScreen::Hud && sel == 0) {
                 engine.set_hud_classic(!engine.hud_classic());
@@ -4494,7 +4645,7 @@ int run_sdl(const Options& opt, Engine& engine,
                 video.high_fps = kHighFps[i];
                 return;  // presentation rate only; no window change
             } else if (sel == 6) {
-                video.scaler = (video.scaler + 4 + delta) % 4;
+                video.scaler = (video.scaler + 5 + delta) % 5;
             } else {
                 return;  // FILTERS is a placeholder
             }
@@ -4627,7 +4778,16 @@ int run_sdl(const Options& opt, Engine& engine,
                             menu.screen = MenuScreen::NoisemakerSelect;
                             break;
                         }
-                        case 7:
+                        case 7: {
+                            // JILL MAKER: pick a game, then NEW LEVEL or a board.
+                            int idx = game_index_for_id(games, engine.game().id);
+                            menu.editor_sel = idx < 0 ? 0 : idx;
+                            menu.editor_game = -1;
+                            menu.editor_board_sel = 0;
+                            menu.screen = MenuScreen::EditorSelect;
+                            break;
+                        }
+                        case 8:
                             if (!begin_hiscore_entry(
                                     score_entry, menu.hi_scores,
                                     engine.game().id,
@@ -4899,6 +5059,12 @@ int run_sdl(const Options& opt, Engine& engine,
                     touch::edit_begin();
                     touch_layout_open = true;
                     menu.screen = MenuScreen::Closed;
+                } else if (nav == 5 && sel == kOptionsTouchEnableRow) {
+                    g_touch_enabled = !g_touch_enabled;
+                    if (!g_touch_enabled) {
+                        touch::release_all();
+                        touch::publish(touch::State{});
+                    }
 #endif
                 } else if (nav == 5 && sel == kOptionsBackRow) {
                     menu.screen = MenuScreen::Main;
@@ -5324,13 +5490,13 @@ int run_sdl(const Options& opt, Engine& engine,
                     menu.screen = MenuScreen::EditorBoards;
                     break;
                 }
-#if defined(JILL_PS4) || defined(JILL_XBOX)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
                 // Pad-only consoles have no pointer; keep the board full-size.
                 editor.set_touch_controls(false);
 #else
                 // Vita/Android touchscreens and desktop mouse users both get
-                // the on-screen toolbar.
-                editor.set_touch_controls(true);
+                // the on-screen toolbar, unless the pad-only option is on.
+                editor.set_touch_controls(g_touch_enabled);
 #endif
                 SDL_ShowCursor(SDL_ENABLE);
                 SDL_CaptureMouse(SDL_FALSE);
@@ -5367,16 +5533,18 @@ int run_sdl(const Options& opt, Engine& engine,
     };
 
     jill_paths::trace("startup: entering main loop");
-#if defined(JILL_PS4) || defined(JILL_XBOX)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
     PerfStats perf;
     uint64_t perf_last_frame = SDL_GetPerformanceCounter();
     uint64_t perf_log_at = perf_last_frame;
-#if defined(JILL_XBOX)
-    // Always log the perf line on the Xbox: there is no CLI and the console
-    // has no debugger-friendly console, so the log is the only feedback.
+#if defined(JILL_XBOX) || defined(JILL_PSP)
+    // No console on a handheld/console: the periodic perf line in jill.log is
+    // the only feedback when someone reports "it is slow" from a device.
     const bool perf_timing = true;
+#ifdef JILL_XBOX
     // Absolute presentation deadline (see the pacer at the end of the loop).
     double next_present = 0.0;
+#endif
 #else
     const bool perf_timing = opt.debug;
 #endif
@@ -5393,7 +5561,7 @@ int run_sdl(const Options& opt, Engine& engine,
             }
         }
         fps_last = frame_start;
-#if defined(JILL_PS4) || defined(JILL_XBOX)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
         if (perf_timing) {
             const double dt =
                 static_cast<double>(frame_start - perf_last_frame) / freq;
@@ -5410,6 +5578,72 @@ int run_sdl(const Options& opt, Engine& engine,
             ps4_pad_poll(pad_now);
             ps4_pad_emit(g_ps4_pad, pad_now);
             g_ps4_pad = pad_now;
+        }
+#endif
+#ifdef JILL_PSP
+        {
+            const PspPadState pad_prev = g_psp_pad;
+            psp_pad_poll(g_psp_pad);
+            if (g_psp_pad.home && !pad_prev.home) {
+                // Let the PSP system show its "do you want to quit" dialog.
+                jill_paths::trace("psp: HOME pressed, exiting to XMB");
+                sceKernelExitGame();
+            }
+            psp_pad_emit(pad_prev, g_psp_pad);
+            psp_pad_repeat(pad_prev, editor.active() && !editor.playtest());
+            if (editor.active() && !editor.playtest()) {
+                // The editor has no analogue event path; feed the stick as
+                // repeated cursor steps (D-pad uses the event switch above).
+                static Uint32 last_analog = 0;
+                const Uint32 now_tick = SDL_GetTicks();
+                if (now_tick - last_analog >= 70 &&
+                    !g_psp_pad.up && !g_psp_pad.down && !g_psp_pad.left &&
+                    !g_psp_pad.right) {
+                    last_analog = now_tick;
+                    constexpr float kStickDeadzone = 0.4f;
+                    if (g_psp_pad.stick_y < -kStickDeadzone) {
+                        editor.handle_key(LevelEditor::Key::Up, engine);
+                    } else if (g_psp_pad.stick_y > kStickDeadzone) {
+                        editor.handle_key(LevelEditor::Key::Down, engine);
+                    }
+                    if (g_psp_pad.stick_x < -kStickDeadzone) {
+                        editor.handle_key(LevelEditor::Key::Left, engine);
+                    } else if (g_psp_pad.stick_x > kStickDeadzone) {
+                        editor.handle_key(LevelEditor::Key::Right, engine);
+                    }
+                }
+            }
+            // Drive menu navigation directly from the raw pad.  SDL's injected
+            // controller events remain for the editor / text entry / pages.
+            if (!editor.active() && !score_entry.active &&
+                !engine.text_page_open() &&
+                menu.screen != MenuScreen::Noisemaker) {
+                auto nav_edge = [&](bool now, bool prev, int nav) {
+                    if (now && !prev) {
+                        menu_nav(nav);
+                    }
+                };
+                nav_edge(g_psp_pad.up, pad_prev.up, 1);
+                nav_edge(g_psp_pad.down, pad_prev.down, 2);
+                nav_edge(g_psp_pad.left, pad_prev.left, 3);
+                nav_edge(g_psp_pad.right, pad_prev.right, 4);
+                nav_edge(g_psp_pad.cross, pad_prev.cross, 5);
+                nav_edge(g_psp_pad.circle, pad_prev.circle, 6);
+                if (g_psp_pad.start && !pad_prev.start) {
+                    if (select.open) {
+                        menu_nav(6);
+                    } else if (!menu_open(menu)) {
+                        menu.screen = MenuScreen::Main;
+                        menu.main_sel = 0;
+                    } else if (game_started) {
+                        menu_nav(6);  // resume
+                    }
+                }
+                if (g_psp_pad.select && !pad_prev.select && game_started &&
+                    !menu_open(menu) && !select.open && !ending.active) {
+                    engine.set_minimap(!engine.minimap());
+                }
+            }
         }
 #endif
         auto leave_editor = [&]() {
@@ -5543,8 +5777,9 @@ int run_sdl(const Options& opt, Engine& engine,
                 continue;
             }
 #ifdef JILL_ANDROID
-            if (ev.type == SDL_FINGERDOWN || ev.type == SDL_FINGERMOTION ||
-                ev.type == SDL_FINGERUP) {
+            if (g_touch_enabled &&
+                (ev.type == SDL_FINGERDOWN || ev.type == SDL_FINGERMOTION ||
+                 ev.type == SDL_FINGERUP)) {
                 touch::handle_event(ev);
                 continue;
             }
@@ -5660,7 +5895,15 @@ int run_sdl(const Options& opt, Engine& engine,
                             key = LevelEditor::Key::Help;
                             break;
                         case SDL_SCANCODE_G:
-                            key = LevelEditor::Key::Grid;
+                            key = (ev.key.keysym.mod & KMOD_SHIFT) != 0
+                                      ? LevelEditor::Key::Grid
+                                      : LevelEditor::Key::GridSize;
+                            break;
+                        case SDL_SCANCODE_B:
+                            key = LevelEditor::Key::GridSize;
+                            break;
+                        case SDL_SCANCODE_F7:
+                            key = LevelEditor::Key::ResizeMode;
                             break;
                         case SDL_SCANCODE_N:
                             key = LevelEditor::Key::Minimap;
@@ -5880,6 +6123,18 @@ int run_sdl(const Options& opt, Engine& engine,
                     }
                     LevelEditor::Key key = LevelEditor::Key::None;
                     switch (b) {
+                        case SDL_CONTROLLER_BUTTON_DPAD_UP:
+                            key = LevelEditor::Key::Up;
+                            break;
+                        case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
+                            key = LevelEditor::Key::Down;
+                            break;
+                        case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
+                            key = LevelEditor::Key::Left;
+                            break;
+                        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
+                            key = LevelEditor::Key::Right;
+                            break;
                         case SDL_CONTROLLER_BUTTON_A:
                             key = LevelEditor::Key::Confirm;
                             break;
@@ -5908,11 +6163,22 @@ int run_sdl(const Options& opt, Engine& engine,
                             key = LevelEditor::Key::Menu;
                             break;
                         case SDL_CONTROLLER_BUTTON_B:
-                            // Circle/B opens the selected object's properties;
-                            // with a panel open it closes that panel instead.
-                            key = editor.overlay_open()
-                                      ? LevelEditor::Key::Escape
-                                      : LevelEditor::Key::ObjectProps;
+                            // L1+B cycles the cursor grid on gamepads (B on PC).
+                            // B alone still opens properties or closes a panel.
+#ifdef JILL_PSP
+                            if (g_psp_pad.l1) {
+                                key = LevelEditor::Key::GridSize;
+#else
+                            if (controller && SDL_GameControllerGetButton(
+                                                   controller,
+                                                   SDL_CONTROLLER_BUTTON_LEFTSHOULDER)) {
+                                key = LevelEditor::Key::GridSize;
+#endif
+                            } else {
+                                key = editor.overlay_open()
+                                          ? LevelEditor::Key::Escape
+                                          : LevelEditor::Key::ObjectProps;
+                            }
                             break;
                         default:
                             break;
@@ -6194,6 +6460,15 @@ int run_sdl(const Options& opt, Engine& engine,
                     }
                     continue;
                 }
+#ifdef JILL_PSP
+                // Menu navigation is driven straight from sceCtrl edges in the
+                // main loop (see psp_pad block); do not apply it a second time.
+                if (!editor.active() && !score_entry.active &&
+                    !engine.text_page_open() &&
+                    menu.screen != MenuScreen::Noisemaker) {
+                    continue;
+                }
+#endif
                 if (menu_open(menu) && menu.rebind_action >= 0) {
                     bindings.pad[menu.rebind_action] = b;
                     menu.rebind_action = -1;
@@ -6410,7 +6685,7 @@ int run_sdl(const Options& opt, Engine& engine,
         }
 
 #ifdef JILL_ANDROID
-        {
+        if (g_touch_enabled) {
             if (touch_release_pending) {
                 // Drop any finger whose FINGERUP was lost with the focus, then
                 // let the emit below push the matching button-up events.
@@ -6659,14 +6934,14 @@ int run_sdl(const Options& opt, Engine& engine,
         if (paused) {
             accumulator = 0.0;  // pause the world while a menu is up
         }
-#if defined(JILL_PS4) || defined(JILL_XBOX)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
         const uint64_t perf_tick_start = SDL_GetPerformanceCounter();
 #endif
         while (accumulator >= step) {
             engine.tick();
             accumulator -= step;
         }
-#if defined(JILL_PS4) || defined(JILL_XBOX)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
         if (perf_timing) {
             perf.tick_ms = perf_ema(
                 perf.tick_ms,
@@ -6744,7 +7019,7 @@ int run_sdl(const Options& opt, Engine& engine,
             music_player.play_sfx(s >> 8, s & 0xFF);
         }
 
-#if defined(JILL_PS4) || defined(JILL_XBOX)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
         const uint64_t perf_draw_start = SDL_GetPerformanceCounter();
 #endif
         if (splash_active) {
@@ -6854,7 +7129,7 @@ int run_sdl(const Options& opt, Engine& engine,
         if (video.fps_counter) {
             draw_fps_counter(fb, engine, fps_display);
         }
-#if defined(JILL_PS4) || defined(JILL_XBOX)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
         if (opt.debug) {
             draw_debug_overlay(fb, engine, perf, music_player.mix_ms(),
                                music_player.mix_budget_ms());
@@ -6867,17 +7142,31 @@ int run_sdl(const Options& opt, Engine& engine,
         } else if (splash_active && splash_image.palette_ready) {
             out_pal = splash_image.palette;
         }
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
+        const uint64_t perf_present_start = SDL_GetPerformanceCounter();
+#endif
+#ifdef JILL_PSP
+        // The PSP presenter scales the indexed frame straight into an RGB565
+        // LUT: no 32-bit ARGB expansion pass and no per-pixel channel maths.
+        if (screen) {
+            screen->present_indexed(fb.px.data(), Framebuffer::W,
+                                    Framebuffer::H, out_pal);
+        }
+#else
         expand_palette(out_pal, fb.px, argb, screen->native_frame_order_bgr());
         if (video.filter == 1) {
             filter_smooth(argb, Framebuffer::W, Framebuffer::H);
         } else if (video.filter == 2) {
             filter_crt(argb, Framebuffer::W, Framebuffer::H);
         }
-#ifdef JILL_ANDROID
+#endif
+#if defined(JILL_ANDROID)
         // On-screen controls are an overlay on the presented frame, so they
-        // scale with the game and line up with the touch hit-testing.  The
-        // editor has its own toolbar instead.
-        if (touch_layout_open) {
+        // scale with the game and line up with the touch hit-testing.  Hidden
+        // when the player uses a physical pad (OPTIONS > ON-SCREEN PAD).
+        if (!g_touch_enabled) {
+            // nothing drawn
+        } else if (touch_layout_open) {
             // Calibration: every button gets a highlight and can be dragged.
             touch::draw_editor(argb.data(), Framebuffer::W, Framebuffer::H);
         } else if (!(editor.active() && !editor.playtest())) {
@@ -6920,7 +7209,7 @@ int run_sdl(const Options& opt, Engine& engine,
             }
         }
 #endif
-#if defined(JILL_PS4) || defined(JILL_XBOX)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
         if (perf_timing) {
             perf.draw_ms = perf_ema(
                 perf.draw_ms,
@@ -6928,10 +7217,11 @@ int run_sdl(const Options& opt, Engine& engine,
                                     perf_draw_start) /
                     freq * 1000.0);
         }
-        const uint64_t perf_present_start = SDL_GetPerformanceCounter();
 #endif
+#ifndef JILL_PSP
         screen->present(argb.data(), Framebuffer::W, Framebuffer::H);
-#if defined(JILL_PS4) || defined(JILL_XBOX)
+#endif
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
         if (perf_timing) {
             const uint64_t perf_now = SDL_GetPerformanceCounter();
             perf.present_ms = perf_ema(
@@ -7145,6 +7435,7 @@ int run_sdl(const Options& opt, Engine& engine,
         ini.set_int("menus", "scale", menu.menu_scale);
         ini.set_int("menus", "font_scale", menu.menu_font_scale);
 #ifdef JILL_ANDROID
+        ini.set_bool("touch", "enabled", g_touch_enabled);
         touch::save_ini(ini);
 #endif
         ini.set_int("hud", "font_scale", engine.hud_font_scale());

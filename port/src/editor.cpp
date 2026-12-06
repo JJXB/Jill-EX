@@ -20,7 +20,10 @@ constexpr int kTouchRows = 2;
 constexpr int kTouchButtons = kTouchCols * kTouchRows;
 constexpr int kTouchBarH = kTouchRows * 20;
 constexpr int kTouchBarY = Framebuffer::H - kTouchBarH;
-constexpr int kEditorMenuRows = 19;
+constexpr int kEditorMenuRows = 22;
+constexpr int kEditorMenuPageRows = 10;
+constexpr int kEditorMenuPages =
+    (kEditorMenuRows + kEditorMenuPageRows - 1) / kEditorMenuPageRows;
 constexpr int kPropFields = 15;
 constexpr int kPresetRows = 2;
 constexpr int kHelpVisible = 14;
@@ -31,6 +34,183 @@ constexpr int kTilePalPage = kTilePalCols * kTilePalRows;
 constexpr int kKindPalCols = 6;
 constexpr int kKindPalRows = 4;
 constexpr int kKindPalPage = kKindPalCols * kKindPalRows;
+
+// Short explanation of the selected PROPS field.  The semantics are from the
+// Jill kind handlers (docs/jill1-kind-handlers.md); DX/DY are NOT the token
+// type - TOKEN uses STATE, just like the original.
+std::string object_field_info(int kind, int field, int value) {
+    static const char* const kTokenNames[16] = {
+        "FOOF!",     "KEY",        "KNIFE",      "GEM",
+        "FROG",      "BIRD",       "SPIDER",     "FISH",
+        "SPINBLADE", "FEATHER",    "SHIELD",     "",
+        "",          "",           "",           ""};
+    switch (kind) {
+        case 12:  // CHECKPT
+            if (field == 7) {
+                return value == 3 ? "STATE 3: ENDING MARKER"
+                                  : "STATE: FLAG POSE (3 = ENDING)";
+            }
+            if (field == 10) {
+                return "P13: LEVEL ID / WARP CHANNEL";
+            }
+            if (field == 3 || field == 4) {
+                return "DX/DY: MAP RESPAWN CACHE";
+            }
+            break;
+        case 24:  // DOOR
+            if (field == 3 || field == 4) {
+                return "DX/DY: OPENING DIRECTION";
+            }
+            if (field == 7) {
+                return "STATE 0 CLOSED - OPENS ON USE";
+            }
+            break;
+        case 28:  // TOKEN
+            if (field == 7) {
+                const char* n = (value >= 0 && value < 16) ? kTokenNames[value]
+                                                           : "UNKNOWN";
+                return std::string("TOKEN: ") + n +
+                       ((value >= 4 && value <= 7) ? " (MORPH - STAYS)" : "");
+            }
+            if (field == 3 || field == 4) {
+                return "TOKEN: DX/DY UNUSED - EDIT STATE";
+            }
+            break;
+        case 32:  // SWITCH
+            if (field == 7) {
+                return "STATE: 0 DOWN 1 UP";
+            }
+            if (field == 10) {
+                return "P13: TRIGGER CHANNEL";
+            }
+            break;
+        case 33:  // GEM
+            if (field == 7) {
+                return "STATE: SPARKLE FRAME";
+            }
+            break;
+        case 34:  // TXTMSG
+            if (field == 7) {
+                return "STATE 0 READY - 8 TICKS AFTER TOUCH";
+            }
+            if (field == 10) {
+                return "P13: LINK CHANNEL";
+            }
+            break;
+        case 39:  // SNAKE
+            if (field == 5) {
+                return "W: BODY LENGTH IN PIXELS";
+            }
+            break;
+        case 49:  // EPIC
+            if (field == 7) {
+                return "STATE: 0 HIDDEN 1 REVEALED";
+            }
+            break;
+        case 61:  // ELEV
+            if (field == 7) {
+                return "STATE: ELEVATOR MOTION MODE";
+            }
+            break;
+        default:
+            break;
+    }
+    static const char* const kFields[kPropFields] = {
+        "KIND: OBJECT TYPE", "X: TOP-LEFT PIXEL", "Y: TOP-LEFT PIXEL",
+        "DX: X OFFSET / VELOCITY", "DY: Y OFFSET / VELOCITY",
+        "W: WIDTH IN PIXELS", "H: HEIGHT IN PIXELS",
+        "STATE: KIND-SPECIFIC MODE", "PARAM: SUBSTATE (COUNTER)",
+        "P11: STATECOUNT / ANIMATION", "P13: COUNTER / TRIGGER CHANNEL",
+        "FLAGS: RUNTIME FLAGS", "P1B: INFO1 (EXTRA STATE)",
+        "TTL: COOLDOWN", "STRING: BOARD TEXT"};
+    return kFields[field];
+}
+
+// Longer per-kind help shown by the OBJECT DOC popup (F1 in PROPS).
+std::vector<std::string> object_doc_lines(int kind, const char** title) {
+    static const char* const kGeneric[] = {
+        "KIND  object type (profile kind table)",
+        "X/Y   top-left pixel; placement follows the cursor grid",
+        "DX/DY velocity or drawing offset, depending on kind",
+        "W/H   collision box; shape-less kinds can be resized",
+        "STATE kind-specific mode (see handler docs)",
+        "PARAM substate: animation/counter or current line",
+        "P11   statecount: frame counter for animated objects",
+        "P13   counter: trigger channel or animation counter",
+        "FLAGS runtime flags (0xC000 is editor-only, never saved)",
+        "P1B   info1: extra per-kind state",
+        "TTL   cooldown before re-triggering",
+        "STRING board text attached to this object"};
+    std::vector<std::string> v;
+    switch (kind) {
+        case 12:  // CHECKPT
+            *title = "CHECKPT (12)";
+            v = {"P13 is the level id of the entrance; STRING is the",
+                 "pending warp command (* track, ! exit, bare board name).",
+                 "STATE 3 is the ending marker.",
+                 "DX/DY cache the respawn position on the map.",
+                 "Touching it makes it the checkpoint for death respawn."};
+            break;
+        case 24:  // DOOR
+            *title = "DOOR (24)";
+            v = {"Opened with UP/DOWN when Jill has the right item.",
+                 "The tile under the door decides the key: 0x0BE is a",
+                 "gem door (needs a gem), anything else a key door.",
+                 "DX/DY select the cell copied in when a gem door opens.",
+                 "STATE increases to 0x10 while opening, then the object",
+                 "is removed."};
+            break;
+        case 28:  // TOKEN
+            *title = "TOKEN (28)";
+            v = {"STATE (not DX) selects the item:",
+                 " 0 FOOF!  1 KEY  2 KNIFE  3 GEM",
+                 " 4 FROG  5 BIRD  6 SPIDER  7 FISH",
+                 " 8 SPINBLADE  9 FEATHER  10 SHIELD",
+                 "States 4-7 morph Jill and leave the token in place.",
+                 "DX/DY are unused; the first pickup hint shows once",
+                 "per level."};
+            break;
+        case 32:  // SWITCH
+            *title = "SWITCH (32)";
+            v = {"Player-activated with UP/DOWN.",
+                 "STATE 0 DOWN / 1 UP; P13 is the trigger channel.",
+                 "DX 1 selects the 'on' trigger code, otherwise the",
+                 "alternate code is sent."};
+            break;
+        case 39:  // SNAKE
+            *title = "SNAKE (39)";
+            v = {"W is the body length in pixels; each hit removes one",
+                 "8-px segment and plays a sound.",
+                 "The 35-point award and score popup fire when the",
+                 "body is gone.  DX is the crawl direction."};
+            break;
+        case 49:  // EPIC
+            *title = "EPIC (49)";
+            v = {"STATE 0 HIDDEN, 1 REVEALED.",
+                 "Touching it awards the board's epic score (25).",
+                 "It spins using the global frame counter."};
+            break;
+        case 61:  // ELEV
+            *title = "ELEV (61)";
+            v = {"Player-activated with UP/DOWN.",
+                 "STATE is the motion mode; P13 is the trigger channel.",
+                 "The first use shows the UP/DOWN hint."};
+            break;
+        default:
+            *title = "OBJECT FIELDS";
+            break;
+    }
+    // Always include the common field reference so even a short per-kind note
+    // is longer than the visible window and the popup can be scrolled.
+    if (!v.empty()) {
+        v.push_back("");
+        v.push_back("COMMON FIELDS:");
+    }
+    for (const char* s : kGeneric) {
+        v.push_back(s);
+    }
+    return v;
+}
 
 int clamp_int(int v, int lo, int hi) {
     return v < lo ? lo : (v > hi ? hi : v);
@@ -77,11 +257,12 @@ const char* const kHelpLines[] = {
     "SPACE/ENTER ACTION   DEL ERASE   P PICK",
     "C/V OBJECT COPY/PASTE OR TILE REGION COPY/PASTE",
     "REGION: CLICK A THEN B   C COPY TILES   V PASTE",
-    "O PROPS: KIND X Y DX DY W H STATE PARAMS STRING",
+    "O PROPS: 15 FIELDS + FIELD INFO, F1 OBJECT DOC",
     "R PRESETS: GEM DOOR / KEY DOOR PLACEABLES",
-    "I BOARD INFO   G GRID   N MINIMAP   Z UNDO   Y REDO",
+    "I BOARD INFO   G/B CURSOR 4/8/16   SHIFT+G GRID   N MINIMAP",
+    "F7 RESIZE OBJECT (SHAPELESS)   B CURSOR 4/8/16 PX",
     "ARROWS CURSOR   WASD PAN   WHEEL PAN",
-    "ESC MENU: SAVE TO GAME DATA WRITES GAME FOLDER",
+    "ESC MENU: 10 ROWS/PAGE, [ ]/PAGEUP/DOWN PAGES",
     "LMB PAINT/PLACE/SELECT   RMB ERASE/DELETE",
     "SHIFT+LMB PICK   SHIFT+RMB ERASE TILE",
     "F2 SAVE  F3 SAVE AS  F4 LOAD  F9 QUICK LOAD",
@@ -91,7 +272,7 @@ const char* const kHelpLines[] = {
     "RIGHT STICK PAN BOARD",
     "A ACTION/CONFIRM   X ERASE/DELETE",
     "Y PALETTE   LB/RB MODE",
-    "L3 PICK   R3 TOOL   BACK PLAYTEST",
+    "L3 PICK   R3 TOOL   BACK PLAYTEST   LB+B CURSOR 4/8/16 PX",
     "START MENU   B PROPS/CLOSE   Y BACKSPACE",
     "[TOUCH]",
     "TOUCH BAR ROW 1: MODE PAL PICK TOOL PAN SAVE LOAD PLAY INFO MENU",
@@ -175,11 +356,7 @@ bool LevelEditor::open(Engine& engine, const std::string& board_name,
     }
     cam_x_ = clamp_int(cam_x_, 0, Board::kCols * 16 - Framebuffer::W);
     cam_y_ = clamp_int(cam_y_, 0, std::max(0, Board::kRows * 16 - vh));
-    cursor_col_ = clamp_int((cam_x_ + Framebuffer::W / 2) >> 4, 0,
-                            kBoardCols - 1);
-    cursor_row_ = clamp_int((cam_y_ + vh / 2) >> 4, 0, kBoardRows - 1);
-    cursor_wx_ = cursor_col_ * 16 + 8;
-    cursor_wy_ = cursor_row_ * 16 + 8;
+    set_cursor_pixels(cam_x_ + Framebuffer::W / 2, cam_y_ + vh / 2);
 
     mode_ = Mode::Tile;
     show_grid_ = false;
@@ -288,11 +465,7 @@ bool LevelEditor::new_level(Engine& engine, std::string& err) {
                        Board::kCols * 16 - Framebuffer::W);
     cam_y_ = clamp_int(player.y - vh / 2, 0,
                        std::max(0, Board::kRows * 16 - vh));
-    cursor_col_ = clamp_int((cam_x_ + Framebuffer::W / 2) >> 4, 0,
-                            kBoardCols - 1);
-    cursor_row_ = clamp_int((cam_y_ + vh / 2) >> 4, 0, kBoardRows - 1);
-    cursor_wx_ = cursor_col_ * 16 + 8;
-    cursor_wy_ = cursor_row_ * 16 + 8;
+    set_cursor_pixels(cam_x_ + Framebuffer::W / 2, cam_y_ + vh / 2);
 
     if (!engine.apply_editor_board(board_)) {
         err = "could not apply the new board";
@@ -410,7 +583,7 @@ bool LevelEditor::handle_key(Key key, Engine& engine) {
     // Overlay dismissal first: Esc/Menu closes the panel, not the editor.
     if (show_tiles_ || show_objects_ || show_help_ || show_info_ ||
         show_files_ || show_menu_ || show_props_ || show_presets_ ||
-        show_game_confirm_) {
+        show_obj_doc_ || show_game_confirm_) {
         if (key == Key::Escape || key == Key::Menu) {
             show_tiles_ = false;
             show_objects_ = false;
@@ -420,9 +593,23 @@ bool LevelEditor::handle_key(Key key, Engine& engine) {
             show_menu_ = false;
             show_props_ = false;
             show_presets_ = false;
+            show_obj_doc_ = false;
             show_game_confirm_ = false;
             return false;
         }
+    }
+    if (show_obj_doc_) {
+        if (key == Key::Up) {
+            --obj_doc_scroll_;
+        } else if (key == Key::Down) {
+            ++obj_doc_scroll_;
+        } else if (key == Key::PageUp) {
+            obj_doc_scroll_ -= 8;
+        } else if (key == Key::PageDown) {
+            obj_doc_scroll_ += 8;
+        }
+        obj_doc_scroll_ = std::max(0, obj_doc_scroll_);
+        return false;
     }
     if (show_presets_) {
         if (key == Key::Up) {
@@ -454,6 +641,8 @@ bool LevelEditor::handle_key(Key key, Engine& engine) {
             adjust_object_field(1, engine);
         } else if (key == Key::Confirm) {
             activate_prop_field(engine);
+        } else if (key == Key::Help) {
+            open_object_doc();
         }
         return false;
     }
@@ -472,10 +661,21 @@ bool LevelEditor::handle_key(Key key, Engine& engine) {
         return false;
     }
     if (show_menu_) {
+        // Ten rows per page; Up/Down wrap inside the page, PageUp/PageDown
+        // change pages (D-pad left/right does the same in navigate()).
+        const int page = menu_sel_ / kEditorMenuPageRows;
+        const int base = page * kEditorMenuPageRows;
         if (key == Key::Up) {
-            menu_sel_ = (menu_sel_ + kEditorMenuRows - 1) % kEditorMenuRows;
+            menu_sel_ = base + (menu_sel_ - base + kEditorMenuPageRows - 1) %
+                                   kEditorMenuPageRows;
         } else if (key == Key::Down) {
-            menu_sel_ = (menu_sel_ + 1) % kEditorMenuRows;
+            menu_sel_ = base + (menu_sel_ - base + 1) % kEditorMenuPageRows;
+        } else if (key == Key::PageUp || key == Key::Left) {
+            // D-pad left/right changes pages on gamepads (no PageUp key).
+            menu_sel_ = std::max(0, page - 1) * kEditorMenuPageRows;
+        } else if (key == Key::PageDown || key == Key::Right) {
+            menu_sel_ = std::min(kEditorMenuPages - 1, page + 1) *
+                        kEditorMenuPageRows;
         } else if (key == Key::Confirm) {
             if (activate_menu_row(menu_sel_, engine)) {
                 return true;
@@ -568,7 +768,11 @@ bool LevelEditor::handle_key(Key key, Engine& engine) {
         }
         if (dx != 0 || dy != 0) {
             if (mode_ == Mode::Select && selected_obj_ >= 0) {
-                move_selected(dx, dy, engine);
+                if (resize_mode_) {
+                    resize_selected(dx, dy, engine);
+                } else {
+                    move_selected(dx, dy, engine);
+                }
             } else {
                 navigate(dx, dy, engine);
             }
@@ -700,6 +904,14 @@ bool LevelEditor::handle_key(Key key, Engine& engine) {
         case Key::Grid:
             show_grid_ = !show_grid_;
             break;
+        case Key::GridSize:
+            cycle_cursor_size();
+            break;
+        case Key::ResizeMode:
+            resize_mode_ = !resize_mode_;
+            set_status(resize_mode_ ? "RESIZE OBJECT (ARROWS/DRAG)"
+                                    : "MOVE OBJECT");
+            break;
         case Key::Minimap:
             show_minimap_ = !show_minimap_;
             set_status(show_minimap_ ? "MINIMAP ON" : "MINIMAP OFF");
@@ -771,16 +983,14 @@ void LevelEditor::set_mouse(int x, int y, Engine& engine) {
     mouse_y_ = y;
     if (playtest_ || show_tiles_ || show_objects_ || show_help_ ||
         show_info_ || show_files_ || show_menu_ || show_props_ ||
-        show_presets_ || show_game_confirm_ || text_input_active_) {
+        show_obj_doc_ || show_presets_ || show_game_confirm_ ||
+        text_input_active_) {
         return;
     }
     if (y < kTopBar || y >= bottom_bar()) {
         return;
     }
-    cursor_wx_ = cam_x_ + x;
-    cursor_wy_ = cam_y_ + y;
-    cursor_col_ = clamp_int(cursor_wx_ >> 4, 0, kBoardCols - 1);
-    cursor_row_ = clamp_int(cursor_wy_ >> 4, 0, kBoardRows - 1);
+    set_cursor_pixels(cam_x_ + x, cam_y_ + y);
     if (left_down_) {
         if (mode_ == Mode::Tile) {
             paint_brush(engine, false);
@@ -878,6 +1088,12 @@ void LevelEditor::mouse_button(int button, bool down, int x, int y, bool shift,
         }
         return;
     }
+    if (show_obj_doc_) {
+        if (down && (button == 1 || button == 3)) {
+            show_obj_doc_ = false;
+        }
+        return;
+    }
     if (show_tiles_) {
         if (!down) {
             return;
@@ -949,9 +1165,21 @@ void LevelEditor::mouse_button(int button, bool down, int x, int y, bool shift,
         }
         if (button == 1) {
             const int row = (y - (2 + 18)) / 8;
-            if (y >= 2 + 18 && row >= 0 && row < kEditorMenuRows) {
-                menu_sel_ = row;
-                activate_menu_row(row, engine);
+            if (y >= 2 + 18 && row >= 0 && row < kEditorMenuPageRows) {
+                const int idx =
+                    (menu_sel_ / kEditorMenuPageRows) * kEditorMenuPageRows +
+                    row;
+                if (idx < kEditorMenuRows) {
+                    menu_sel_ = idx;
+                    activate_menu_row(idx, engine);
+                }
+            } else if (y >= 2 + 18 + kEditorMenuPageRows * 8 &&
+                       y < 2 + 18 + kEditorMenuPageRows * 8 + 12) {
+                // Tappable page strip: left half prev, right half next.
+                const int page = menu_sel_ / kEditorMenuPageRows;
+                menu_sel_ = clamp_int(page + (x < 12 + 296 / 2 ? -1 : 1), 0,
+                                      kEditorMenuPages - 1) *
+                            kEditorMenuPageRows;
             } else {
                 show_menu_ = false;
             }
@@ -1064,7 +1292,9 @@ void LevelEditor::mouse_button(int button, bool down, int x, int y, bool shift,
                         drag_last_wx_ = wx;
                         drag_last_wy_ = wy;
                         left_down_ = true;
-                        set_status("DRAGGING OBJECT - RELEASE TO PLACE");
+                        set_status(resize_mode_
+                                       ? "DRAGGING OBJECT SIZE - RELEASE"
+                                       : "DRAGGING OBJECT - RELEASE TO PLACE");
                     } else {
                         set_status("NO OBJECT AT CURSOR");
                     }
@@ -1211,8 +1441,8 @@ bool LevelEditor::touch_down(int x, int y, Engine& engine) {
             case 15:
                 handle_key(Key::Presets, engine);
                 break;
-            case 16:
-                handle_key(Key::Grid, engine);
+            case 16:  // GRID: cycle the 4/8/16 px snap cursor
+                handle_key(Key::GridSize, engine);
                 break;
             case 17:
                 handle_key(Key::Help, engine);
@@ -1296,6 +1526,10 @@ void LevelEditor::wheel(int dy, bool shift) {
         scroll_help(-dy);
         return;
     }
+    if (show_obj_doc_) {
+        obj_doc_scroll_ = std::max(0, obj_doc_scroll_ - dy);
+        return;
+    }
     if (show_props_) {
         prop_sel_ = clamp_int(prop_sel_ + dy, 0, kPropFields - 1);
         return;
@@ -1330,27 +1564,62 @@ void LevelEditor::pan(int dx, int dy) {
     keep_cursor_in_view();
 }
 
+int LevelEditor::snap_grid(int v) const {
+    if (v >= 0) {
+        return (v / cursor_size_) * cursor_size_;
+    }
+    return -(((-v + cursor_size_ - 1) / cursor_size_) * cursor_size_);
+}
+
+void LevelEditor::sync_cursor_cell() {
+    cursor_col_ = clamp_int(cursor_wx_ >> 4, 0, kBoardCols - 1);
+    cursor_row_ = clamp_int(cursor_wy_ >> 4, 0, kBoardRows - 1);
+}
+
+void LevelEditor::set_cursor_pixels(int wx, int wy) {
+    cursor_wx_ = clamp_int(snap_grid(wx), 0, kBoardCols * 16 - cursor_size_);
+    cursor_wy_ = clamp_int(snap_grid(wy), 0, kBoardRows * 16 - cursor_size_);
+    sync_cursor_cell();
+}
+
+void LevelEditor::cycle_cursor_size() {
+    // Same order as the Xargon editor: 16 -> 8 -> 4 -> 16.  Tile mode stays on
+    // the tile grid; only object/select modes use the finer cursor steps.
+    if (mode_ == Mode::Tile) {
+        cursor_size_ = 16;
+    } else if (cursor_size_ == 16) {
+        cursor_size_ = 8;
+    } else if (cursor_size_ == 8) {
+        cursor_size_ = 4;
+    } else {
+        cursor_size_ = 16;
+    }
+    set_cursor_pixels(cursor_wx_, cursor_wy_);
+    char buf[48];
+    std::snprintf(buf, sizeof(buf), "CURSOR %dx%d PX", cursor_size_,
+                  cursor_size_);
+    set_status(buf);
+}
+
 void LevelEditor::keep_cursor_in_view() {
-    // One cell of slack so the highlight box (drawn one tile wide) stays fully
-    // inside the editing canvas, which starts below the top bar.
+    // Keep the cursor cell inside the camera rect; the pixel position then
+    // snaps to the active grid step.
     const int c0 = cam_x_ >> 4;
     const int c1 = (cam_x_ + Framebuffer::W - 1) >> 4;
     const int r0 = (cam_y_ + kTopBar) >> 4;
     const int r1 = (cam_y_ + bottom_bar() - 1) >> 4;
     cursor_col_ = clamp_int(cursor_col_, c0, std::min(c1, kBoardCols - 1));
     cursor_row_ = clamp_int(cursor_row_, r0, std::min(r1, kBoardRows - 1));
-    cursor_wx_ = cursor_col_ * 16 + 8;
-    cursor_wy_ = cursor_row_ * 16 + 8;
+    set_cursor_pixels(cursor_col_ * 16, cursor_row_ * 16);
 }
 
 void LevelEditor::move_cursor(int dx, int dy) {
-    cursor_col_ = clamp_int(cursor_col_ + dx, 0, kBoardCols - 1);
-    cursor_row_ = clamp_int(cursor_row_ + dy, 0, kBoardRows - 1);
-    cursor_wx_ = cursor_col_ * 16 + 8;
-    cursor_wy_ = cursor_row_ * 16 + 8;
-    // Keep the cursor on screen by scrolling one tile at a time.
-    const int sx = cursor_col_ * 16 - cam_x_;
-    const int sy = cursor_row_ * 16 - cam_y_;
+    // Movement is in grid steps, not tiles: 4/8/16 px per arrow press.
+    set_cursor_pixels(cursor_wx_ + dx * cursor_size_,
+                      cursor_wy_ + dy * cursor_size_);
+    // Camera paging stays at one tile, like the Xargon editor.
+    const int sx = cursor_wx_ - cam_x_;
+    const int sy = cursor_wy_ - cam_y_;
     if (sx < 16) {
         cam_x_ = std::max(0, cam_x_ - 16);
     } else if (sx > Framebuffer::W - 32) {
@@ -1360,10 +1629,29 @@ void LevelEditor::move_cursor(int dx, int dy) {
         cam_y_ = std::max(0, cam_y_ - 16);
     } else if (sy > bottom_bar() - 32) {
         cam_y_ = std::min(std::max(0, Board::kRows * 16 - bottom_bar()),
-                         cam_y_ + 16);
+                          cam_y_ + 16);
     }
     // Moving the cursor without a held button starts a new stamp.
     last_paint_valid_ = false;
+}
+
+void LevelEditor::resize_selected(int dx, int dy, Engine& engine) {
+    if (selected_obj_ < 0 ||
+        selected_obj_ >= static_cast<int>(board_.objects.size())) {
+        move_cursor(dx, dy);
+        return;
+    }
+    BoardObject& o = board_.objects[static_cast<size_t>(selected_obj_)];
+    if (engine.profile().kind(o.kind).tileset != 0) {
+        set_status("OBJECT HAS A SHAPE - SIZE IS FIXED");
+        return;
+    }
+    push_undo();
+    o.w = clamp_int(o.w + dx * cursor_size_, cursor_size_, 0x7F0);
+    o.h = clamp_int(o.h + dy * cursor_size_, cursor_size_, 0x3F0);
+    dirty_ = true;
+    apply(engine);
+    set_status("OBJECT RESIZED");
 }
 
 void LevelEditor::navigate(int dx, int dy, Engine& engine) {
@@ -1387,6 +1675,12 @@ void LevelEditor::navigate(int dx, int dy, Engine& engine) {
         }
         return;
     }
+    if (show_obj_doc_) {
+        if (dy != 0) {
+            obj_doc_scroll_ = std::max(0, obj_doc_scroll_ + dy);
+        }
+        return;
+    }
     if (show_props_) {
         if (dy != 0) {
             prop_sel_ = (prop_sel_ + dy + kPropFields) % kPropFields;
@@ -1396,8 +1690,15 @@ void LevelEditor::navigate(int dx, int dy, Engine& engine) {
         return;
     }
     if (show_menu_) {
+        const int page = menu_sel_ / kEditorMenuPageRows;
+        const int base = page * kEditorMenuPageRows;
         if (dy != 0) {
-            menu_sel_ = (menu_sel_ + dy + kEditorMenuRows) % kEditorMenuRows;
+            menu_sel_ = base + ((menu_sel_ - base + dy) % kEditorMenuPageRows +
+                                kEditorMenuPageRows) %
+                                   kEditorMenuPageRows;
+        } else if (dx != 0) {  // D-pad left/right changes page on gamepads
+            menu_sel_ = clamp_int(page + dx, 0, kEditorMenuPages - 1) *
+                        kEditorMenuPageRows;
         }
         return;
     }
@@ -1448,7 +1749,11 @@ void LevelEditor::navigate(int dx, int dy, Engine& engine) {
         return;
     }
     if (mode_ == Mode::Select && selected_obj_ >= 0) {
-        move_selected(dx, dy, engine);
+        if (resize_mode_) {
+            resize_selected(dx, dy, engine);
+        } else {
+            move_selected(dx, dy, engine);
+        }
         return;
     }
     move_cursor(dx, dy);
@@ -1464,11 +1769,16 @@ void LevelEditor::move_selected(int dx, int dy, Engine& engine) {
     BoardObject& o = board_.objects[static_cast<size_t>(selected_obj_)];
     const int w = o.w > 0 ? o.w : 8;
     const int h = o.h > 0 ? o.h : 8;
-    o.x = clamp_int(o.x + dx * 16, 0, Board::kCols * 16 - w);
-    o.y = clamp_int(o.y + dy * 16, 0, Board::kRows * 16 - h);
+    o.x = clamp_int(snap_grid(o.x + dx * cursor_size_), 0,
+                    Board::kCols * 16 - w);
+    o.y = clamp_int(snap_grid(o.y + dy * cursor_size_), 0,
+                    Board::kRows * 16 - h);
     dirty_ = true;
     apply(engine);
-    set_status("OBJECT MOVED");
+    char buf[48];
+    std::snprintf(buf, sizeof(buf), "OBJECT MOVED %d,%d (%d PX GRID)", o.x,
+                  o.y, cursor_size_);
+    set_status(buf);
 }
 
 void LevelEditor::toggle_paint_mode() {
@@ -1675,10 +1985,12 @@ void LevelEditor::adjust_object_field(int delta, Engine& engine) {
             break;
         }
         case 1:
-            o.x = clamp_int(o.x + delta, 0, Board::kCols * 16 - 1);
+            o.x = clamp_int(snap_grid(o.x + delta * cursor_size_), 0,
+                            Board::kCols * 16 - 1);
             break;
         case 2:
-            o.y = clamp_int(o.y + delta, 0, Board::kRows * 16 - 1);
+            o.y = clamp_int(snap_grid(o.y + delta * cursor_size_), 0,
+                            Board::kRows * 16 - 1);
             break;
         case 3:
             o.dx = clamp_int(o.dx + delta, -2048, 2047);
@@ -1687,10 +1999,12 @@ void LevelEditor::adjust_object_field(int delta, Engine& engine) {
             o.dy = clamp_int(o.dy + delta, -2048, 2047);
             break;
         case 5:
-            o.w = clamp_int(o.w + delta, 1, 0x7F0);
+            // Shape-less objects have no art to size from: W/H step by the
+            // active cursor grid, just like the Xargon editor.
+            o.w = clamp_int(o.w + delta * cursor_size_, 1, 0x7F0);
             break;
         case 6:
-            o.h = clamp_int(o.h + delta, 1, 0x3F0);
+            o.h = clamp_int(o.h + delta * cursor_size_, 1, 0x3F0);
             break;
         case 7:
             o.state = clamp_int(o.state + delta, -128, 127);
@@ -1855,8 +2169,65 @@ void LevelEditor::draw_object_props(Framebuffer& fb, Engine& engine) {
                          i == prop_sel_ ? 15 : 10,
                          shortened(line, 47).c_str());
     }
-    engine.draw_text(fb, x + 10, y + h - 10, 10,
-                     "UP/DOWN FIELD  LEFT/RIGHT CHANGE  ENTER STRING/P13 LINK");
+    const int value = prop_sel_ == 7   ? o.state
+                      : prop_sel_ == 3 ? o.dx
+                      : prop_sel_ == 4 ? o.dy
+                      : prop_sel_ == 10 ? o.p13
+                                        : 0;
+    const std::string info = object_field_info(o.kind, prop_sel_, value);
+    engine.draw_text(fb, x + 10, y + h - 20, 6,
+                     shortened(info, 48).c_str());
+    engine.draw_text(
+        fb, x + 10, y + h - 10, 10,
+        "UP/DN FIELD  L/R CHANGE  F1 DOC  ENTER STRING/P13 LINK");
+}
+
+void LevelEditor::open_object_doc() {
+    if (prop_obj_ < 0 ||
+        prop_obj_ >= static_cast<int>(board_.objects.size())) {
+        set_status("SELECT AN OBJECT FIRST");
+        return;
+    }
+    show_obj_doc_ = true;
+    obj_doc_scroll_ = 0;
+}
+
+void LevelEditor::draw_object_doc(Framebuffer& fb, Engine& engine) {
+    const int x = 8;
+    const int y = 12;
+    const int w = 304;
+    const int h = 168;
+    engine.draw_menu_window(fb, x, y, w, h);
+    if (prop_obj_ < 0 ||
+        prop_obj_ >= static_cast<int>(board_.objects.size())) {
+        engine.draw_text(fb, x + 10, y + 10, 15, "NO OBJECT");
+        return;
+    }
+    const BoardObject& o = board_.objects[static_cast<size_t>(prop_obj_)];
+    const char* title = "OBJECT FIELDS";
+    const std::vector<std::string> lines = object_doc_lines(o.kind, &title);
+    char head[96];
+    std::snprintf(head, sizeof(head), "%s  KIND %d %s", title, o.kind,
+                  engine.profile().kind(o.kind).name);
+    engine.draw_text(fb, x + 10, y + 8, 15, shortened(head, 46).c_str());
+
+    // Fewer visible lines than every doc's length, so the popup really scrolls.
+    constexpr int kVisible = 8;
+    obj_doc_scroll_ = std::max(
+        0, std::min(obj_doc_scroll_,
+                    std::max(0, static_cast<int>(lines.size()) - kVisible)));
+    for (int i = 0; i < kVisible; ++i) {
+        const size_t idx = static_cast<size_t>(obj_doc_scroll_ + i);
+        if (idx >= lines.size()) {
+            break;
+        }
+        engine.draw_text(fb, x + 10, y + 22 + i * 9, 10,
+                         shortened(lines[idx], 47).c_str());
+    }
+    char footer[96];
+    std::snprintf(footer, sizeof(footer), "%d/%d  UP/DN SCROLL  ESC CLOSE",
+                  obj_doc_scroll_ + 1, static_cast<int>(lines.size()));
+    engine.draw_text(fb, x + 10, y + h - 10, 11, footer);
 }
 
 void LevelEditor::open_presets() {
@@ -2100,8 +2471,11 @@ void LevelEditor::paste_object(Engine& engine) {
     }
     push_undo();
     BoardObject o = clipboard_;
-    o.x = cursor_col_ * 16;
-    o.y = cursor_row_ * 16;
+    // Top-left anchored on the active cursor grid, not centred on a tile.
+    o.x = clamp_int(snap_grid(cursor_wx_), 0,
+                    Board::kCols * 16 - std::max(8, static_cast<int>(o.w)));
+    o.y = clamp_int(snap_grid(cursor_wy_), 0,
+                    Board::kRows * 16 - std::max(8, static_cast<int>(o.h)));
     o.prev_x = o.x;
     o.prev_y = o.y;
     o.flags &= 0x3FFF;
@@ -2447,11 +2821,7 @@ bool LevelEditor::load_board_path(const std::string& path, Engine& engine,
                            Board::kCols * 16 - Framebuffer::W);
         cam_y_ = clamp_int(o.y - vh / 2, 0,
                            std::max(0, Board::kRows * 16 - vh));
-        cursor_col_ = clamp_int((cam_x_ + Framebuffer::W / 2) >> 4, 0,
-                                kBoardCols - 1);
-        cursor_row_ = clamp_int((cam_y_ + vh / 2) >> 4, 0, kBoardRows - 1);
-        cursor_wx_ = cursor_col_ * 16 + 8;
-        cursor_wy_ = cursor_row_ * 16 + 8;
+        set_cursor_pixels(cam_x_ + Framebuffer::W / 2, cam_y_ + vh / 2);
     }
     return true;
 }
@@ -2694,9 +3064,7 @@ void LevelEditor::place_object(Engine& engine) {
         place_preset(engine);
         return;
     }
-    const int col = cursor_col_;
-    const int row = cursor_row_;
-    if (col < 0 || col >= kBoardCols || row < 0 || row >= kBoardRows) {
+    if (cursor_wx_ < 0 || cursor_wy_ < 0) {
         return;
     }
     if (brush_kind_ <= 0 || brush_kind_ == 3) {
@@ -2709,11 +3077,13 @@ void LevelEditor::place_object(Engine& engine) {
     }
     BoardObject o;
     o.kind = brush_kind_;
-    o.x = col * 16;
-    o.y = row * 16;
     const KindInfo& k = engine.profile().kind(brush_kind_);
     o.w = k.width > 0 ? k.width : 16;
     o.h = k.height > 0 ? k.height : 16;
+    // Objects of any size are placed by their top-left corner on the active
+    // 4/8/16-px cursor grid, not forced onto the tile grid.
+    o.x = clamp_int(snap_grid(cursor_wx_), 0, Board::kCols * 16 - o.w);
+    o.y = clamp_int(snap_grid(cursor_wy_), 0, Board::kRows * 16 - o.h);
     o.prev_x = o.x;
     o.prev_y = o.y;
     board_.objects.push_back(o);
@@ -2799,10 +3169,17 @@ void LevelEditor::drag_selected(Engine& engine) {
     const int wx = cursor_wx_;
     const int wy = cursor_wy_;
     BoardObject& o = board_.objects[static_cast<size_t>(drag_obj_)];
-    const int w = o.w > 0 ? o.w : 8;
-    const int h = o.h > 0 ? o.h : 8;
-    o.x = clamp_int(o.x + (wx - drag_last_wx_), 0, Board::kCols * 16 - w);
-    o.y = clamp_int(o.y + (wy - drag_last_wy_), 0, Board::kRows * 16 - h);
+    const int dx = wx - drag_last_wx_;
+    const int dy = wy - drag_last_wy_;
+    if (resize_mode_ && engine.profile().kind(o.kind).tileset == 0) {
+        o.w = clamp_int(o.w + dx, cursor_size_, 0x7F0);
+        o.h = clamp_int(o.h + dy, cursor_size_, 0x3F0);
+    } else {
+        const int w = o.w > 0 ? o.w : 8;
+        const int h = o.h > 0 ? o.h : 8;
+        o.x = clamp_int(o.x + dx, 0, Board::kCols * 16 - w);
+        o.y = clamp_int(o.y + dy, 0, Board::kRows * 16 - h);
+    }
     drag_last_wx_ = wx;
     drag_last_wy_ = wy;
     dirty_ = true;
@@ -2883,9 +3260,9 @@ void LevelEditor::start_playtest_at_cursor(Engine& engine) {
     BoardObject temp = saved;
     const int w = temp.w > 0 ? temp.w : 16;
     const int h = temp.h > 0 ? temp.h : 32;
-    temp.x = clamp_int(cursor_col_ * 16 + (16 - w) / 2, 0,
-                       Board::kCols * 16 - w);
-    temp.y = clamp_int(cursor_row_ * 16 + 16 - h, 0, Board::kRows * 16 - h);
+    // Top-left corner on the active cursor grid, as in the Xargon editor.
+    temp.x = clamp_int(snap_grid(cursor_wx_), 0, Board::kCols * 16 - w);
+    temp.y = clamp_int(snap_grid(cursor_wy_), 0, Board::kRows * 16 - h);
     temp.prev_x = temp.x;
     temp.prev_y = temp.y;
     board_.objects[static_cast<size_t>(idx)] = temp;
@@ -3056,7 +3433,9 @@ void LevelEditor::render(Framebuffer& fb, Engine& engine, float alpha) {
     draw_board_overlays(fb, engine);
     draw_bars(fb, engine);
     draw_minimap(fb, engine);
-    if (show_help_) {
+    if (show_obj_doc_) {
+        draw_object_doc(fb, engine);
+    } else if (show_help_) {
         draw_help(fb, engine);
     } else if (show_tiles_) {
         draw_tile_palette(fb, engine);
@@ -3130,6 +3509,13 @@ void LevelEditor::draw_bars(Framebuffer& fb, Engine& engine) {
                           dirty_ ? "*" : "");
         }
     }
+    {
+        const size_t used = std::strlen(top);
+        if (used + 12 < sizeof(top)) {
+            std::snprintf(top + used, sizeof(top) - used, "  CUR %dPX",
+                          cursor_size_);
+        }
+    }
     engine.draw_text(fb, 2, 2, 15, top);
     if (top[0] != '\0') {
         char cam[32];
@@ -3159,19 +3545,20 @@ void LevelEditor::draw_bars(Framebuffer& fb, Engine& engine) {
 
 void LevelEditor::draw_board_overlays(Framebuffer& fb, Engine& engine) {
     if (show_grid_) {
-        const int c0 = cam_x_ / 16;
-        const int c1 = (cam_x_ + Framebuffer::W) / 16;
-        const int r0 = cam_y_ / 16;
-        const int r1 = (cam_y_ + Framebuffer::H) / 16;
+        const int step = cursor_size_;
+        const int c0 = cam_x_ / step;
+        const int c1 = (cam_x_ + Framebuffer::W) / step;
+        const int r0 = cam_y_ / step;
+        const int r1 = (cam_y_ + Framebuffer::H) / step;
         for (int c = c0; c <= c1; ++c) {
-            const int x = c * 16 - cam_x_;
+            const int x = c * step - cam_x_;
             if (x >= 0 && x < Framebuffer::W) {
                 fb.fill_rect(x, kTopBar, 1, bottom_bar() - kTopBar, 8);
             }
         }
         const int board_bottom = bottom_bar();
         for (int r = r0; r <= r1; ++r) {
-            const int y = r * 16 - cam_y_;
+            const int y = r * step - cam_y_;
             if (y >= kTopBar && y < board_bottom) {
                 fb.fill_rect(0, y, Framebuffer::W, 1, 8);
             }
@@ -3265,13 +3652,12 @@ void LevelEditor::draw_board_overlays(Framebuffer& fb, Engine& engine) {
         }
     }
 
-    const int col = cursor_col_;
-    const int row = cursor_row_;
-    if (col < 0 || col >= kBoardCols || row < 0 || row >= kBoardRows) {
-        return;
-    }
-    const int sx = col * 16 - cam_x_;
-    const int sy = row * 16 - cam_y_;
+    // Tiles paint on their own 16-px cells; objects and the cursor use the
+    // active 4/8/16-px grid and are anchored at the top-left corner.
+    const int px = mode_ == Mode::Tile ? cursor_col_ * 16 : snap_grid(cursor_wx_);
+    const int py = mode_ == Mode::Tile ? cursor_row_ * 16 : snap_grid(cursor_wy_);
+    const int sx = px - cam_x_;
+    const int sy = py - cam_y_;
     if (mode_ == Mode::Tile && !right_down_) {
         const TileInfo& t = engine.tile(paint_tile_);
         engine.draw_shape(fb, t.shape, sx, sy, true);
@@ -3284,7 +3670,7 @@ void LevelEditor::draw_board_overlays(Framebuffer& fb, Engine& engine) {
         outline(fb, sx, sy, k.width > 0 ? k.width : 16,
                 k.height > 0 ? k.height : 16, 13);
     }
-    outline(fb, sx, sy, 17, 17, 15);
+    outline(fb, sx, sy, cursor_size_ + 1, cursor_size_ + 1, 15);
 }
 
 uint8_t LevelEditor::minimap_tile_colour(Engine& engine, int tile_id) {
@@ -3535,6 +3921,13 @@ bool LevelEditor::activate_menu_row(int row, Engine& engine) {
             set_status(show_minimap_ ? "MINIMAP ON" : "MINIMAP OFF");
             break;
         case 17:
+            cycle_cursor_size();
+            break;
+        case 18:
+            resize_mode_ = !resize_mode_;
+            set_status(resize_mode_ ? "RESIZE OBJECT ON" : "RESIZE OBJECT OFF");
+            break;
+        case 19:
             // PC option: type letters for editor strings with the D-pad
             // keyboard instead of the native keyboard/IME.
 #if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_VITA)
@@ -3547,7 +3940,12 @@ bool LevelEditor::activate_menu_row(int row, Engine& engine) {
             }
 #endif
             break;
-        default:
+        case 20:
+            show_menu_ = false;
+            show_props_ = false;
+            open_object_doc();
+            break;
+        default:  // EXIT TO MAIN MENU
             close();
             return true;
     }
@@ -3568,7 +3966,8 @@ void LevelEditor::draw_editor_menu(Framebuffer& fb, Engine& engine) {
         "REDO",          "COPY OBJECT",  "PASTE OBJECT",
         "COPY TILES",    "PASTE TILES",  "OBJECT PROPS",
         "PLACE PRESETS...", "PLAYTEST",  "BOARD INFO",
-        "HELP",          "MINIMAP",      "PAD TEXT INPUT",
+        "HELP",          "MINIMAP",      "CURSOR PX",
+        "RESIZE OBJECT", "PAD TEXT INPUT", "OBJECT DOC",
         "EXIT TO MAIN MENU"};
     char paint_row[32];
     const char* tool = paint_mode_ == PaintMode::Single
@@ -3582,36 +3981,57 @@ void LevelEditor::draw_editor_menu(Framebuffer& fb, Engine& engine) {
     char minimap_row[32];
     std::snprintf(minimap_row, sizeof(minimap_row), "MINIMAP: %s",
                   show_minimap_ ? "ON" : "OFF");
+    char grid_row[40];
+    std::snprintf(grid_row, sizeof(grid_row), "CURSOR PX: %d", cursor_size_);
+    char resize_row[40];
+    std::snprintf(resize_row, sizeof(resize_row), "RESIZE: %s",
+                  resize_mode_ ? "ON" : "OFF");
     char pad_text_row[40];
     std::snprintf(pad_text_row, sizeof(pad_text_row), "PAD TEXT: %s",
                   textkey::controller_only() ? "ON" : "OFF");
-    for (int i = 0; i < kEditorMenuRows; ++i) {
+    const int page = menu_sel_ / kEditorMenuPageRows;
+    const int base = page * kEditorMenuPageRows;
+    for (int i = 0; i < kEditorMenuPageRows; ++i) {
+        const int idx = base + i;
+        if (idx >= kEditorMenuRows) {
+            break;
+        }
         char line[48];
-        const char* label = i == 4    ? paint_row
-                            : i == 16 ? minimap_row
-                            : i == 17 ? pad_text_row
-                                      : rows[i];
+        const char* label = idx == 4    ? paint_row
+                            : idx == 16 ? minimap_row
+                            : idx == 17 ? grid_row
+                            : idx == 18 ? resize_row
+                            : idx == 19 ? pad_text_row
+                                        : rows[idx];
         std::snprintf(line, sizeof(line), "%c %s",
-                      i == menu_sel_ ? '>' : ' ', label);
+                      idx == menu_sel_ ? '>' : ' ', label);
         engine.draw_text(fb, x + 16, y + 18 + i * 8,
-                         i == menu_sel_ ? 15 : 10, line);
+                         idx == menu_sel_ ? 15 : 10, line);
     }
+    char page_str[32];
+    std::snprintf(page_str, sizeof(page_str), "< PAGE %d/%d >", page + 1,
+                  kEditorMenuPages);
+    engine.draw_text(fb, x + 16, y + 18 + kEditorMenuPageRows * 8 + 2, 10,
+                     page_str);
     const std::string target =
         "TARGET " + (save_name_.empty() ? board_name_ : save_name_);
     engine.draw_text(fb, x + 10, y + h - 20, 10,
                      shortened(target, 42).c_str());
     engine.draw_text(fb, x + 10, y + h - 10, 10,
-                     "UP/DOWN MOVE  ENTER SELECT  ESC CLOSE");
+                     "UP/DN MOVE  [ ] PAGE  ENTER  ESC");
 }
 
 void LevelEditor::draw_touch_bar(Framebuffer& fb, Engine& engine) {
     if (!touch_controls_ || overlay_open()) {
         return;
     }
-    static const char* const labels[kTouchButtons] = {
+    const char* labels[kTouchButtons] = {
         "MODE", "PAL",   "PICK", "TOOL", "PAN",  "SAVE", "LOAD", "PLAY",
         "INFO", "MENU",  "UNDO", "REDO", "COPY", "PASTE", "PROPS", "PRST",
         "GRID", "HELP",  "MINI", "ERASE"};
+    char grid_label[8];
+    std::snprintf(grid_label, sizeof(grid_label), "PX%d", cursor_size_);
+    labels[16] = grid_label;
     fb.fill_rect(0, kTouchBarY, Framebuffer::W, kTouchBarH, 0);
     fb.fill_rect(0, kTouchBarY, Framebuffer::W, 1, 8);
     for (int i = 0; i < kTouchButtons; ++i) {
@@ -3622,6 +4042,7 @@ void LevelEditor::draw_touch_bar(Framebuffer& fb, Engine& engine) {
         const int y0 = kTouchBarY + row * 20;
         const bool active = (i == 4 && touch_pan_) ||
                             (i == 19 && touch_erase_) ||
+                            (i == 16 && cursor_size_ != 16) ||
                             (i == 3 && paint_mode_ != PaintMode::Single);
         fb.fill_rect(x0 + 1, y0 + 1, x1 - x0 - 2, 18, active ? 4 : 8);
         engine.draw_text(fb, x0 + 2, y0 + 6, active ? 15 : 7, labels[i]);

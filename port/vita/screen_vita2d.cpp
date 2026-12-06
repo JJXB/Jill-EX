@@ -130,7 +130,7 @@ public:
     }
 
     void set_scale_mode(int mode) override {
-        if (mode < jill_scale::kInteger || mode > jill_scale::kFull) {
+        if (mode < jill_scale::kInteger || mode > jill_scale::kFill) {
             mode = jill_scale::kInteger;
         }
         scale_mode_ = mode;

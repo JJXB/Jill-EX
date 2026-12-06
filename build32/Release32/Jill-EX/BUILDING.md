@@ -223,6 +223,39 @@ mixer cost (`A mix/budget ms`).  Every 5 seconds the same values are written to
 See `PS4_PORT_PLAN.md` for the renderer design, verified toolchain constraints,
 the FluidSynth licence verdict and the remaining on-device work.
 
+### PSP build (PSPSDK + SDL2 in WSL2 Ubuntu)
+
+The PSP target is built inside WSL with PSPSDK; it does not touch
+`port\build`, `port\build32`, `port\ps4`, `port\vita` or `port\xbox`.
+Requirements: WSL2 Ubuntu with PSPSDK at `~/pspdev` (or set `PSPDEV`),
+including its SDL2 package, plus `cmake`, `python3` and `bash`.
+
+```
+cmd /c build_psp.cmd              :: build + single distributable zip
+cmd /c build_psp.cmd clean        :: remove port\psp\build
+```
+
+You can also run the script directly in WSL:
+
+```
+bash build_psp.sh
+```
+
+Outputs:
+
+* `port\psp\build\EBOOT.PBP` (installable homebrew, also inside the zip)
+* `port\psp\build\JillEX-PSP.zip` (EBOOT + config, `games/`, `profiles/`)
+* `Releases\JillEX-PSP.zip` (the same single archive)
+
+Extract the zip at the root of the Memory Stick (`ef0:` on PSP Go): the
+`PSP/GAME/JillEX/EBOOT.PBP` and `JillEX/` folders land in the right places.
+Then add your own `jillt/` and `ONESIM/` folders inside `JillEX/`.
+The game detects `ms0:` vs `ef0:` by looking for an existing
+`JillEX/` folder.  All saves, high scores and `jill.log` live next to
+`jill.ini` there.  Presentation is SDL2's native PSP driver at 480x272;
+input is polled with `sceCtrl` (Cross jumps, Square throws; the D-pad grid is
+used for text entry).  See `port\psp\PSP-DATA-README.txt`.
+
 ### Android build (Android SDK/NDK + SDL2)
 
 The Android target is a separate Gradle project in `port\android` and does not
@@ -263,6 +296,21 @@ used on Android 10 and older.
 sdk.dir=D\:\\Apps\\AndroidSDK
 sdl2.dir=D\:\\Apps\\AndroidSDK\\SDL2\\SDL2-2.32.10
 ```
+
+The Android build supports two handheld-friendly settings in `jill.ini`:
+
+```
+[touch]
+enabled = 0        ; hide the on-screen pad on devices with physical controls
+                   ; (OPTIONS > ON-SCREEN PAD toggles it at runtime)
+
+[video]
+scaler = 4         ; FILL: stretch the 320x200 frame to the whole panel, for
+                   ; 4:3 handhelds such as the Retroid Pocket Nova (1280x960)
+```
+
+`--no-touch` / `--touch` override the pad setting, and `--scaler 4` or
+`VIDEO > SCALER` do the same for the fill mode.
 
 See `port/android/README.md` for the project layout, data root, touch controls
 and the remaining on-device work.

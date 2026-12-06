@@ -72,6 +72,7 @@ struct Options {
     int sfx_volume = 80;        // --sfx-volume N: 0..100
     bool pc_speaker = false;    // --pc-speaker: 1-bit square-wave effects
     int pad_deadzone = 25;      // [controls] deadzone: 0..50 percent of full tilt
+    bool touch = true;          // [touch] enabled: on-screen controls (Android)
     int hud_font_scale = 100;   // [hud] font_scale: 50..200 percent
     bool hud_damage_flash = true;   // [gameplay] hud_flash: red panel flash
     bool jill_damage_flash = false; // [gameplay] jill_flash: red sprite stipple
