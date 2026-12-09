@@ -28,6 +28,22 @@ public:
     // if the core changes so the register state is rebuilt by the active core.
     void set_opl_core(int core);
     int opl_core() const;
+    // 0 = FMDRV (velocity-sensitive, early Jill), 1 = WORX (full velocity).
+    void set_cmf_player(int player);
+    int cmf_player() const;
+    // 0 = CMF file patches, 1 = WORX table, 2 = Creative CMF table.
+    void set_patch_set(int set);
+    int patch_set() const;
+    const char* patch_set_name() const;
+
+    // One coherent preset instead of three independent switches:
+    //   0 NUKED - Nuked OPL3, song patches, WORX velocity
+    //   1 FMOPL - fmopl core, song patches, WORX velocity
+    //   2 WORX  - Nuked OPL3, WORX patch table, full velocity
+    //   3 FMDRV - fmopl core, Creative CMF table, velocity/fades
+    void set_music_mode(int mode);
+    int music_mode() const;
+    static const char* music_mode_name(int mode);
     // Loop an externally decoded track (MP3/OGG/M4A/WAV) instead of CMF.
     void play_pcm(std::shared_ptr<const DecodedAudio> audio);
     bool pcm_active() const { return ext_music_ != nullptr; }
@@ -75,7 +91,8 @@ public:
     // Offline render for --dump-music: writes a 16-bit mono WAV.
     static bool render_wav(const CmfSong& song, const std::string& path,
                            double seconds, int sample_rate, float volume,
-                           int opl_core, std::string& err);
+                           int opl_core, std::string& err,
+                           int cmf_player = 1, int patch_set = 0);
 
 private:
     static void callback(void* user, uint8_t* stream, int len);

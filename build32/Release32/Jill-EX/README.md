@@ -25,7 +25,7 @@ A boatload of stuff has changed since last README update so that's coming soon.
 * PlayStation Vita (Tested on 3.65)
 * Android (Playing, tested on FireOS 7.x and Android 16 - OneUI 8.5. Touch Controls + Controller)
 * Original Xbox (NXDK - tested on hardware at 480i/480p/720p)
-* PSP (PSPSDK + SDL2 - builds to EBOOT.PBP; on-device testing pending)
+* PSP (PSPSDK + SDL2 - builds to EBOOT.PBP. Experimental Build.)
 
 ### Modernization
 * Modern/Classic HUD, Classic Menu with Customization

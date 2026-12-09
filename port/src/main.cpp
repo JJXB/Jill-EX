@@ -285,7 +285,8 @@ void usage() {
         "  --dump-splash P  write the selected splash pages as P1.ppm, P2.ppm\n"
         "  --dump-objects FILE  with --ticks: write the object table as text\n"
         "  --dump-map FILE  with --ticks: write the live 128x64 tile map as text\n"
-        "  --classic-camera  debug: original edge-triggered scrolling camera\n"
+        "  --classic-camera  original edge-triggered scrolling camera (default)\n"
+        "  --no-classic-camera  centred follow camera\n"
         "  --camera X,Y   with --dump: force the camera used for the PPM\n"
         "  --start X,Y    with --ticks: put the player at X,Y (debug)\n"
         "  --level N      with --ticks: set the board header level id (debug)\n"
@@ -295,6 +296,8 @@ void usage() {
         "                 2 vertical bilinear, 3 full bilinear, 4 fill (4:3)\n"
         "  --high-fps N   presentation rate: 0 (18.2 Hz), 60, 90, 120 or 144\n"
         "  --no-interpolate  disable high-framerate sprite smoothing\n"
+        "  --input-lag    show interpolation/response lag overlay (HUD menu)\n"
+        "  --perf-overlay show per-stage performance timings (HUD menu)\n"
         "  --no-touch     hide the Android on-screen controls (physical pad)\n"
         "  --touch        show the Android on-screen controls (default)\n"
         "  --filter N     display filter: 0 none, 1 smooth, 2 CRT\n"
@@ -306,7 +309,8 @@ void usage() {
         "  --windowed     start windowed (default)\n"
         "  --borderless   start in borderless fullscreen\n"
         "  --resolution WxH  window/display size, or 'desktop' (default)\n"
-        "  --hud          draw the original HUD panel art (F2 toggles it)\n"
+        "  --hud          draw the original HUD panel art (default; F2 toggles)\n"
+        "  --no-classic-hud  use the minimal HUD instead\n"
         "  --no-portrait  hide the character portrait beside level-title dialogs\n"
         "  --invincible   debug: the player takes no damage (F5 toggles)\n"
         "  --super-jump N cheat: treat N feathers (item 9) as carried, 0..15\n"
@@ -325,6 +329,7 @@ void usage() {
         "  --retain-items   enhancement default: keep keys/weapons between levels\n"
         "  --fast-dialogs   enhancement default: 4 chars/tick for captions/pages\n"
         "  --air-jump-buffer keep the original hold-jump-through-a-fall buffer\n"
+        "                  (default; --no-air-jump-buffer disables it)\n"
         "  --minimap      draw a small board overview in the lower-right corner\n"
         "  --no-animated-water  freeze the 4-frame water tiles\n"
         "  --center-fish-shot  centre the fish form's shot vertically\n"
@@ -352,7 +357,12 @@ void usage() {
         "  --sfx-volume N  effect volume 0-100 (default 80)\n"
         "  --pc-speaker   play effects as 1-bit PC-speaker square waves\n"
         "  --midi N       play music through system MIDI device N (-1 = OPL2)\n"
-        "  --opl-core N   music core: 0 = Nuked OPL3 (default), 1 = fmopl\n"
+        "  --music-mode M combined music preset (default: nuked):\n"
+        "                 nuked   - Nuked OPL3, song patches, full velocity\n"
+        "                 fmopl   - fmopl core, song patches, full velocity\n"
+        "                 worx    - Nuked OPL3, WORX patches, full velocity\n"
+        "                 fmdrv   - fmopl, Creative patches, velocity/fades\n"
+        "  --opl-core / --cmf-player / --patch-set  legacy aliases\n"
         "  --list-midi    print the system MIDI output devices and exit\n"
         "  --music-file NAME track for --dump-music (default: the game title track)\n"
         "  --music-seconds N seconds to render with --dump-music (default 10)\n"
@@ -467,7 +477,12 @@ int main(int argc, char** argv) {
         opt.resolution = ini.get_int("video", "resolution", opt.resolution);
         opt.high_fps = ini.get_int("video", "high_fps", opt.high_fps);
         opt.interpolate = ini.get_bool("video", "interpolate", opt.interpolate);
+        opt.classic_camera =
+            ini.get_bool("video", "classic_camera", opt.classic_camera);
         opt.fps_counter = ini.get_bool("video", "fps_counter", opt.fps_counter);
+        opt.input_lag = ini.get_bool("video", "input_lag", opt.input_lag);
+        opt.perf_overlay =
+            ini.get_bool("video", "perf_overlay", opt.perf_overlay);
         opt.splash = ini.get_int("video", "splash", opt.splash);
         const std::string filter = ini.get("video", "filter");
         if (!filter.empty()) {
@@ -539,7 +554,34 @@ int main(int argc, char** argv) {
         opt.pc_speaker = ini.get_bool("audio", "pc_speaker", opt.pc_speaker);
         opt.midi_device =
             ini.get_int("audio", "midi_device", opt.midi_device);
-        opt.opl_core = ini.get_int("audio", "opl_core", opt.opl_core);
+        const std::string music_mode = ini.get("audio", "music_mode");
+        if (!music_mode.empty()) {
+            const std::string mm = ini_lower(music_mode);
+            if (mm == "fmopl" || mm == "1") {
+                opt.music_mode = 1;
+            } else if (mm == "worx" || mm == "2") {
+                opt.music_mode = 2;
+            } else if (mm == "fmdrv" || mm == "3") {
+                opt.music_mode = 3;
+            } else {
+                opt.music_mode = 0;
+            }
+        } else {
+            // Legacy three-key configuration, folded into one preset.
+            const int old_core = ini.get_int("audio", "opl_core", 0);
+            const std::string cmf_player = ini.get("audio", "cmf_player");
+            const std::string patch_set = ini.get("audio", "patch_set");
+            const bool old_fmdrv = ini_lower(cmf_player) == "fmdrv";
+            const bool old_worx_patches = ini_lower(patch_set) == "worx";
+            const bool old_creative = ini_lower(patch_set) == "creative";
+            if (old_fmdrv && old_creative) {
+                opt.music_mode = 3;
+            } else if (old_worx_patches) {
+                opt.music_mode = 2;
+            } else if (old_core == 1) {
+                opt.music_mode = 1;
+            }
+        }
         opt.fire_crouched = ini.get_bool("gameplay", "fire_crouched",
                                          opt.fire_crouched);
         opt.max_knives = ini.get_int("gameplay", "max_knives", opt.max_knives);
@@ -618,6 +660,8 @@ int main(int argc, char** argv) {
             opt.dump_map = value("--dump-map");
         } else if (a == "--classic-camera") {
             opt.classic_camera = true;
+        } else if (a == "--no-classic-camera") {
+            opt.classic_camera = false;
         } else if (a == "--camera") {
             const char* v = value("--camera");
             opt.camera_x = std::atoi(v);
@@ -639,6 +683,10 @@ int main(int argc, char** argv) {
             }
         } else if (a == "--macro") {
             opt.macro_file = value("--macro");
+        } else if (a == "--input-lag") {
+            opt.input_lag = true;
+        } else if (a == "--perf-overlay") {
+            opt.perf_overlay = true;
         } else if (a == "--scale") {
             opt.scale = std::atoi(value("--scale"));
         } else if (a == "--scaler") {
@@ -707,6 +755,8 @@ int main(int argc, char** argv) {
             }
         } else if (a == "--hud") {
             opt.hud_classic = true;
+        } else if (a == "--no-classic-hud") {
+            opt.hud_classic = false;
         } else if (a == "--no-hud") {
             opt.hud_hidden = true;
         } else if (a == "--hud-visible") {
@@ -763,6 +813,8 @@ int main(int argc, char** argv) {
             opt.fast_dialogs = true;
         } else if (a == "--air-jump-buffer") {
             opt.air_jump_buffer = true;
+        } else if (a == "--no-air-jump-buffer") {
+            opt.air_jump_buffer = false;
         } else if (a == "--minimap") {
             opt.minimap = true;
         } else if (a == "--no-animated-water") {
@@ -832,12 +884,31 @@ int main(int argc, char** argv) {
             if (opt.midi_device < -1) {
                 opt.midi_device = -1;
             }
+        } else if (a == "--music-mode") {
+            const std::string v = value("--music-mode");
+            if (v == "fmopl" || v == "1") {
+                opt.music_mode = 1;
+            } else if (v == "worx" || v == "2") {
+                opt.music_mode = 2;
+            } else if (v == "fmdrv" || v == "3") {
+                opt.music_mode = 3;
+            } else {
+                opt.music_mode = 0;
+            }
         } else if (a == "--opl-core") {
-            opt.opl_core = std::atoi(value("--opl-core"));
-            if (opt.opl_core < 0) {
-                opt.opl_core = 0;
-            } else if (opt.opl_core > 1) {
-                opt.opl_core = 1;
+            // Legacy alias: only the core is forced, other settings stay.
+            if (std::atoi(value("--opl-core")) == 1) {
+                opt.music_mode = 1;
+            } else {
+                opt.music_mode = 0;
+            }
+        } else if (a == "--cmf-player" || a == "--patch-set") {
+            // Legacy aliases: fold into the matching full preset.
+            const std::string v = value(a.c_str());
+            if (a == "--cmf-player" && (v == "fmdrv" || v == "0")) {
+                opt.music_mode = 3;
+            } else if (v == "worx" || v == "1") {
+                opt.music_mode = 2;
             }
         } else if (a == "--list-midi") {
             opt.list_midi = true;

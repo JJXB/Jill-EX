@@ -218,6 +218,14 @@ public:
     // starts with it on).  Nothing else in the update path changes.
     void set_invincible(bool on) { invincible_ = on; }
     bool invincible() const { return invincible_; }
+    // Mirrors the original's `designflag`: true while the level editor is open
+    // (but not during a playtest).  Controls MAPDEMO pinning and DOOR markers.
+    void set_design_mode(bool on) { design_mode_ = on; }
+    bool design_mode() const { return design_mode_; }
+    // JUNGLE.C adds a MAPDEMO object on the fly while a recorded demo plays
+    // if the board has none.  The watermark draws "DEMO" (DX=0) unless the
+    // board already supplies a "MAP" one (DX=1).
+    void ensure_demo_watermark();
     // Optional gameplay enhancements (main menu > Options > Enhancements).
     // The original cannot fire while crouched because crouching clears the
     // facing field; this keeps the last facing direction instead.
@@ -600,6 +608,7 @@ private:
     int view_y() const;
     int view_w() const;
     int view_h() const;
+    int modern_hud_height() const;  // bar + shadow at the current font scale
     int view_center_x() const;
     int view_center_y() const;
     // World-simulation viewport.  The original's scroll window is 16 x 11
@@ -610,8 +619,12 @@ private:
     // the same numbers.  Macros were recorded against that rect, so playback
     // must not inherit the larger HUD-style view: off-screen object updates
     // would start at different ticks and the recording would drift.
-    int sim_view_w() const { return macro_playing_ ? 256 : view_w(); }
-    int sim_view_h() const { return macro_playing_ ? 176 : view_h(); }
+    // The original game viewport is 232x160: defwin(...,19,10,4,5,...) gives
+    // 19*16 - (4*16+8) = 232 wide and 10*16 = 160 tall.  Recorded macros were
+    // made against that rect (updobjs' on-screen test), not 256x176; a larger
+    // window updates extra objects and consumes RNG differently.
+    int sim_view_w() const { return macro_playing_ ? 232 : view_w(); }
+    int sim_view_h() const { return macro_playing_ ? 160 : view_h(); }
     int sim_center_x() const { return sim_view_w() / 2; }
     int sim_center_y() const { return sim_view_h() / 2; }
     void clear_frame_marks();
@@ -653,6 +666,9 @@ private:
     bool water_contact_prev_ = false;
     uint32_t rng_ = 0x3039;  // Turbo C rand() LCG (2CA6:0004/0015), demo seed 12345
     bool hud_classic_ = false;
+    // render_at() draws menu/splash/ending backdrops that must use the whole
+    // 320x200 frame, regardless of the selected in-game HUD layout.
+    bool force_full_view_ = false;
     bool hud_hidden_ = false;
     bool hud_damage_flash_ = true;
     bool jill_damage_flash_ = false;
@@ -676,7 +692,7 @@ private:
     int menu_theme_ = 0;
     bool air_jump_buffer_ = false;  // enhancement: hold jump through a fall
     bool minimap_ = false;          // enhancement: board overview overlay
-    bool classic_camera_ = false;   // debug: original edge-triggered scrolling
+    bool classic_camera_ = true;    // original edge-triggered scrolling camera
     bool animated_water_ = true;    // enhancement: 4-frame water tile cycle
     bool center_fish_shot_ = false; // enhancement: centre the fish shot
     int respawn_mode_ = 0;          // 0 checkpoint, 1 level start, 2 none
@@ -702,13 +718,16 @@ private:
     bool player_look_external_ = false;
     int player_look_ = 0;
     int player_suit_ = 0;
-    bool map_mode_ = false;      // hub/world-map board (MAPDEMO visibility)
+    bool map_mode_ = false;      // hub/world-map board (save/warp behaviour)
+    // Original `designflag`: the built-in level editor.  MAPDEMO stops pinning
+    // to the viewport and DOOR draws its 0xE05 marker while this is set.
+    bool design_mode_ = false;
     std::array<std::string, 6> save_labels_{};
     // Hub board kept in memory while a level is entered, so returning with `!`
     // restores the map screen instead of reloading it (original `temp` board).
     Board hub_backup_;
     bool hub_valid_ = false;
-    bool hub_map_mode_ = false;  // stashed board was the world map (MAPDEMO)
+    bool hub_map_mode_ = false;  // stashed board was the world map
     int hub_level_ = 0;
     std::string hub_name_;
     int last_facing_ = 0;        // last non-zero player facing (enhancement aid)
@@ -726,10 +745,6 @@ private:
     bool macro_held1_ = false;
     bool macro_held2_ = false;
     int macro_key_ = 0;
-    // JN2DEM2 calibration: the original recording's health sits at one pip
-    // through the late fireball/demon section.  Stop damage at 1 during that
-    // script instead of forcing a respawn the recording does not have.
-    bool demo_health_floor_ = false;
     bool ending_done_ = false;
     std::string msg_text_;       // _putbotmsg buffer (DGROUP:0xB662)
     int msg_ttl_ = 0;            // DGROUP:0xB6B4, 0x50 by default
@@ -761,6 +776,11 @@ private:
     InputState in_;
     bool latch1_ = false;
     bool latch2_ = false;
+    // Physical button state before the jump/throw latches are applied.  The
+    // original's frog form tests fire1/fire2 directly, so holding jump gives
+    // a high hop on every landing.
+    bool btn1_held_ = false;
+    bool btn2_held_ = false;
     bool has_player_ = false;
     std::shared_ptr<const ExternalVisuals> ext_visuals_;
     uint8_t ext_palette_[768] = {};

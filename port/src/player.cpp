@@ -768,12 +768,14 @@ void Engine::form_update(int i) {
             if (cando(i, o.x, o.y + 1, 3) == 3) {
                 o.dy = std::min(o.dy + 1, 0x0C);
                 o.state = 1;  // airborne / falling pose
-            } else if (in_.btn1 || in_.btn2) {
+            } else if (btn1_held_ || btn2_held_) {
+                // msg_jillfrog() tests fire1/fire2 (the physical buttons), so
+                // holding jump keeps producing the -12 high hop on each
+                // landing.  The latches must not be set here or in_.btn1 would
+                // go false while the button is still held.
                 o.dy = -0x0C;
                 o.state = 1;
                 sound(1, 0x2B);
-                latch1_ = true;
-                latch2_ = true;
             } else {
                 o.dy = -8;
                 o.state = 1;

@@ -1,0 +1,6 @@
+Extract your Jill 1, Jill 2 and Jill 3 data files into this folder.
+
+Jill-EX does not include the original game data.  The extractor
+(jill_extractor.py) can pull the .sha, .dma, .vcl, .ddt and board files out of
+your legally owned copies of the games.  Put the extracted files here, next to
+jill.ini, or point jill.ini [paths] jill1/jill2/jill3 at their location.

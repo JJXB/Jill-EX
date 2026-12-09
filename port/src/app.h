@@ -23,7 +23,7 @@ struct Options {
     std::string dump_splash;    // optional PPM prefix for the splash pages
     std::string dump_objects;   // optional text table of the object list
     std::string dump_map;       // optional text dump of the live tile map
-    bool classic_camera = false;  // --classic-camera: original scroll camera
+    bool classic_camera = true;   // --no-classic-camera: centred follow camera
     int camera_x = -1;          // --camera X,Y: force the dump camera
     int camera_y = -1;
     int start_x = -1;           // --start X,Y: headless player warp
@@ -83,8 +83,10 @@ struct Options {
     std::string music_file;     // --music-file NAME: track for --dump-music
     double music_seconds = 10.0;  // --music-seconds N
     bool fullscreen = false;    // legacy alias for window_mode = 1
-    bool hud_classic = false;   // --hud: use the original HUD panel art
+    bool hud_classic = true;    // --no-classic-hud: use the minimal HUD instead
     bool hud_hidden = false;    // --no-hud: hide the HUD entirely
+    bool input_lag = false;     // --input-lag: show interpolation/response overlay
+    bool perf_overlay = false;  // --perf-overlay: show per-stage timings
     bool hud_portrait = true;   // --no-portrait: hide the dialog portrait
     bool invincible = false;    // --invincible: debug no-damage mode
     int super_jump = 0;         // --super-jump N: cheat, minimum feather count (0..15)
@@ -95,10 +97,13 @@ struct Options {
     bool fire_crouched = false; // --fire-crouched: enhancement default
     bool retain_items = false;  // --retain-items: enhancement default
     bool fast_dialogs = false;  // --fast-dialogs: shorter, revealing messages
-    bool air_jump_buffer = false; // --air-jump-buffer: hold jump through a fall
+    bool air_jump_buffer = true;  // --no-air-jump-buffer: edge-triggered jump
     bool minimap = false;       // --minimap: board overview overlay
     bool animated_water = true; // --no-animated-water: freeze water tiles
-    int opl_core = 0;           // --opl-core: 0 Nuked OPL3, 1 fmopl
+    // One combined music preset: 0 NUKED, 1 FMOPL, 2 WORX, 3 FMDRV.
+    // The old opl_core / cmf_player / patch_set keys are still accepted as
+    // fallbacks when music_mode is absent from jill.ini.
+    int music_mode = 0;
     bool center_fish_shot = false; // --center-fish-shot: vertical fish shot
     int respawn_mode = 0;      // --respawn N: 0 checkpoint, 1 level start, 2 none
     bool phoenix_water_death = true; // --no-phoenix-water-death: splash only

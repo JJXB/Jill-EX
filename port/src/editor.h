@@ -65,9 +65,18 @@ public:
     // save under editor/<game>/).  The engine must already be on that game.
     bool open_path(Engine& engine, const std::string& path,
                    const std::string& board_name, std::string& err);
-    // Replace the open board with a fresh blank level (floor, player, header)
-    // and pick a new unique save name under editor/<game>/.
-    bool new_level(Engine& engine, std::string& err);
+    // The two map styles the maker can author.  Both use only standard board
+    // records; the original games still need the board to be saved as "map".
+    enum class MapStyle {
+        None,       // ordinary side-view level
+        Board,      // hub board: side-view, normal player, optional MAPDEMO
+        Overworld,  // top-down: TINY avatar, no floor, optional MAPDEMO
+    };
+
+    // Replace the open board with a fresh blank level (or map) and pick a new
+    // unique save name under editor/<game>/.
+    bool new_level(Engine& engine, std::string& err,
+                   MapStyle style = MapStyle::None);
     void close();
 
     bool active() const { return open_; }
@@ -119,7 +128,8 @@ public:
     bool overlay_open() const {
         return show_tiles_ || show_objects_ || show_help_ || show_info_ ||
                show_files_ || show_menu_ || show_props_ || show_presets_ ||
-               show_obj_doc_ || show_game_confirm_ || text_input_active_;
+               show_obj_doc_ || show_inventory_ || show_game_confirm_ ||
+               text_input_active_;
     }
 
     // `alpha` is only used by the playtest view (board interpolation).
@@ -198,6 +208,9 @@ private:
                            const std::string& initial);
     void draw_text_prompt(Framebuffer& fb, Engine& engine);
     void save_to_game_data(Engine& engine);
+    // Ask to write the board into game data under the episode's hub name
+    // ("map" + board_ext), which is what the original EXEs look for.
+    void ask_save_as_map(Engine& engine);
     void draw_game_save_confirm(Framebuffer& fb, Engine& engine);
     void scroll_help(int dy);
 
@@ -228,6 +241,8 @@ private:
     void draw_tile_palette(Framebuffer& fb, Engine& engine);
     void draw_kind_palette(Framebuffer& fb, Engine& engine);
     void draw_info(Framebuffer& fb, Engine& engine);
+    void draw_inventory(Framebuffer& fb, Engine& engine);
+    void adjust_inventory(int slot, int delta, Engine& engine);
     void draw_help(Framebuffer& fb, Engine& engine);
     void draw_editor_menu(Framebuffer& fb, Engine& engine);
     bool activate_menu_row(int row, Engine& engine);
@@ -307,6 +322,8 @@ private:
     bool show_props_ = false;
     bool show_obj_doc_ = false;  // per-kind properties documentation popup
     int obj_doc_scroll_ = 0;
+    bool show_inventory_ = false;  // starting inventory editor
+    int inventory_sel_ = 0;
     bool show_game_confirm_ = false;
     bool show_presets_ = false;
     int menu_sel_ = 0;

@@ -35,6 +35,11 @@ constexpr int kClassicViewY = kClassicTop;                     // 16
 constexpr int kClassicViewW = Framebuffer::W - kClassicViewX - kClassicBorderX;  // 232
 constexpr int kClassicViewH = kClassicPanelH;  // 160
 constexpr int kClassicDividerX = kClassicPanelX + kClassicPanelW;  // 72
+// The modern bar sits over the top of the frame.  Shift the playfield below it
+// instead of covering the topmost tile row (jill2 level 17's gem, jill3's
+// spikes in levels 4 and 12).
+constexpr int kModernBarH = 12;
+constexpr int kModernBarShadow = 2;
 
 std::string join(const std::string& dir, const std::string& name) {
     if (dir.empty()) {
@@ -350,9 +355,10 @@ bool Engine::load_board(const std::string& name, std::string& err,
         }
     }
     board_level_ = level;
-    // MAPDEMO (kind 67) is the animated map preview; it only runs on the hub /
-    // world-map board (original guard: DGROUP:0x34EB != 0).
-    map_mode_ = same_board_name(file, game_.map_board);
+    // The original gates map behaviour on a runtime flag.  The port stands in
+    // with the hub board name plus a TINY (kind 23) player object, which is a
+    // normal board record.  MAPDEMO is a demo watermark, not a map marker.
+    map_mode_ = same_board_name(file, game_.map_board) || board_.world_map();
     if (map_mode_) {
         hub_valid_ = false;  // a fresh hub load discards any stashed copy
         hub_level_ = level;
@@ -429,6 +435,9 @@ bool Engine::apply_editor_board(const Board& board) {
     }
     has_player_ = objects_[0].kind == 0 || objects_[0].kind == 23;
     board_level_ = header_[0] | (header_[1] << 8);
+    // BOARD INFO WORLD MAP toggle is live immediately.  Keep the retail hub
+    // name working too: editing map.jn3 must not lose its map behaviour.
+    map_mode_ = board_.world_map() || same_board_name(board_name_, game_.map_board);
     active_.clear();
     order_.clear();
     frame_ = 0;
@@ -448,6 +457,24 @@ bool Engine::apply_editor_board(const Board& board) {
         static_cast<size_t>(kObjectLimit), objects_.size()));
     capture_level_snapshot();
     return true;
+}
+
+void Engine::ensure_demo_watermark() {
+    if (objects_.empty() || !profile_ || board_.has_map_demo()) {
+        return;
+    }
+    BoardObject demo;
+    demo.kind = 67;
+    const KindInfo& k = profile_->kind(67);
+    demo.w = k.width > 0 ? k.width : 64;
+    demo.h = k.height > 0 ? k.height : 16;
+    demo.x = objects_[0].x;
+    demo.y = objects_[0].y;
+    demo.dx = 0;  // "DEMO"; a board-authored object with DX=1 draws "MAP"
+    demo.prev_x = demo.x;
+    demo.prev_y = demo.y;
+    board_.objects.push_back(demo);
+    objects_.push_back(demo);
 }
 
 void Engine::update_caption_for_level(int level) {
@@ -488,6 +515,8 @@ void Engine::set_input(int h, int v, bool btn1_down, bool btn2_down) {
 
     // The original latches are cleared when the physical button is released;
     // the player sets them when it consumes a jump/throw (26F4 tail).
+    btn1_held_ = btn1_down;
+    btn2_held_ = btn2_down;
     if (!btn1_down) {
         latch1_ = false;
     }
@@ -793,12 +822,16 @@ void Engine::update_pass() {
         first = 1;
     }
 
+    // The original caps scrnobjs at 192; the port allows more for large mods,
+    // but macro playback must use the original cap or extra objects update.
+    const size_t active_limit =
+        macro_playing_ ? 192u : static_cast<size_t>(kActiveLimit);
     for (int i = first; i < static_cast<int>(objects_.size()); ++i) {
         BoardObject& o = objects_[static_cast<size_t>(i)];
         bool visible =
             o.x + o.w >= cam_x_ - 0x60 && o.x <= cam_x_ + sim_view_w() + 0x60 &&
             o.y + o.h >= cam_y_ - 0x30 && o.y <= cam_y_ + sim_view_h() + 0x30;
-        if (visible && active_.size() < static_cast<size_t>(kActiveLimit)) {
+        if (visible && active_.size() < active_limit) {
             active_.push_back(i);
             o.flags &= ~0xC000;
         } else {
@@ -919,7 +952,9 @@ void Engine::update_pass() {
         // Board text (TEXT6/TEXT8) belongs to the scenery layer, not the
         // object layer: the original draws it before Jill and the other
         // objects so they can pass in front of it.
-        if (o.kind == 20 || o.kind == 21 || o.kind == 32) {
+        if (o.kind == 20 || o.kind == 21 || o.kind == 32 || o.kind == 61) {
+            // ELEV is a platform: draw it before the player so Jill stands on
+            // top of it rather than being hidden behind the car.
             return -0x10000;
         }
         // Floating score digits are HUD-like feedback: draw them above every
@@ -942,6 +977,22 @@ bool Engine::update_object(int i) {
         case 1:  // APPLE: bob the animation, return 1 on even p13
             o.p13 = (o.p13 + ((o.dx > 0) ? 1 : -1)) & 7;
             return (o.p13 & 1) == 0;
+
+        case 12: {  // CHECKPT (1644:1fe2): cache the player's position
+            // msg_checkpt() msg_update stores the player's x/y into the
+            // checkpoint's dx/dy while they overlap (JOBJ.C:509-517).  A TINY
+            // player later touching the entrance is moved to that cached
+            // position, so returning to the overworld lands where they left.
+            if (!objects_.empty()) {
+                const BoardObject& p = objects_[0];
+                if (o.x + o.w > p.x && o.x < p.x + p.w &&
+                    o.y + o.h > p.y && o.y < p.y + p.h) {
+                    o.dx = p.x;
+                    o.dy = p.y;
+                }
+            }
+            return false;
+        }
 
         case 14:  // KEY: 8-frame blink
         case 33:  // GEM: sparkle
@@ -1160,7 +1211,11 @@ bool Engine::update_object(int i) {
         case 7: {  // DEMON (1644:2974): walks and spits FIREBALLs
             o.p13 = (o.p13 + 1) % 12;
             bool moved = just_move(i, o.x + o.dx, o.y + o.dy);
-            if (!moved || rnd(0x24) == 0) {
+            // msg_demon() only attacks while info1 (port p1b) is clear.  A
+            // TOKEN touching a demon sets it, pacifying the demon for the
+            // rest of the level.  Keep the rand() call before the guard so
+            // the recorded RNG stream is unchanged.
+            if ((!moved || rnd(0x24) == 0) && o.p1b == 0) {
                 int vx = 0;
                 int vy = 0;
                 vectdist(0, i, vx, vy, 4);
@@ -1315,16 +1370,21 @@ bool Engine::update_object(int i) {
             if (o.state == 0) {
                 return false;
             }
-            int col = o.x >> 4;
-            int row = o.y >> 4;
+            // The original computes tx/ty *after* _justmove: a successful 4 px
+            // step can cross a tile boundary, and writing the pre-move row-1
+            // left a one-tile gap / overwrote the previous tile on landing.
             if (!just_move(i, o.x, o.y + 4)) {
                 sound(3, 0x0E);
+                const int col = o.x >> 4;
+                const int row = o.y >> 4;
                 if (col >= 0 && col < Board::kCols && row >= 0 && row < Board::kRows) {
                     map_[col * Board::kRows + row] =
                         static_cast<uint16_t>((o.p13 & 0x3FFF) | 0xC000);
                 }
                 kill_obj(i);
             } else if ((o.y & 0x0F) == 0) {
+                const int col = o.x >> 4;
+                const int row = o.y >> 4;
                 if (col >= 0 && col < Board::kCols && row >= 1 && row < Board::kRows) {
                     map_[col * Board::kRows + row - 1] =
                         static_cast<uint16_t>((o.p13 & 0x3FFF) | 0xC000);
@@ -1567,12 +1627,13 @@ bool Engine::update_object(int i) {
             o.p13 = (o.p13 + 1) % 6;
             return (o.p13 & 1) == 0;
 
-        case 67:  // MAPDEMO (1a53:4df2): pinned to the viewport corner
-            if (!map_mode_) {
-                return false;  // only runs on the hub / world-map board
+        case 67:  // MAPDEMO (1a53:4df2): demo watermark, pinned to the viewport
+            // Original msg_mapdemo() pins it unless designflag is set; it has
+            // no map-mode guard at all (JOBJ2.C:1561-1567).
+            if (!design_mode_) {
+                o.x = cam_x_ + 0x10;
+                o.y = cam_y_ + 4;
             }
-            o.x = cam_x_ + 0x10;
-            o.y = cam_y_ + 4;
             return true;
 
         case 68:  // ROMAN (1650:2f6b): ground walker, re-aims occasionally
@@ -1794,7 +1855,11 @@ bool Engine::update_object(int i) {
                 ++o.p13;
             }
             if (o.p13 < 3 && onscreen(i)) {
-                if (!fishdo(i, o.x + (rnd(3) - 1), o.y)) {
+                // msg_bubble() moves to (x + wobble, y - counter - 1): the
+                // bubble rises 1..3 px a tick until _fishdo hits a blocking
+                // tile or it leaves the water.  Dropping the Y term left it
+                // wobbling in place until its animation counter expired.
+                if (!fishdo(i, o.x + (rnd(3) - 1), o.y - o.p13 - 1)) {
                     kill_obj(i);
                 }
             } else {
@@ -2226,6 +2291,16 @@ bool Engine::on_hit(int a, int b) {
             // (the first pickup of each type also shows a hint in the original;
             // the port has no message line).
             if (b != 0) {
+                // msg_token(): a TOKEN touching a DEMON or ROMAN is consumed
+                // and sets that enemy's info1, which stops it attacking.
+                // The port stores info1 in p1b.
+                BoardObject& other = objects_[static_cast<size_t>(b)];
+                if (other.kind == 7 || other.kind == 68) {
+                    other.p1b = 1;
+                    kill_obj(a);
+                    other.flags |= 0xC000;
+                    return true;
+                }
                 return false;
             }
             // First pickup of an item type shows the original hint line
@@ -2306,7 +2381,9 @@ bool Engine::on_hit(int a, int b) {
 
         case 7:  // DEMON (1644:2974)
             if (b == 0) {
-                hit_player(a);
+                if (o.p1b == 0) {  // info1: pacified by a TOKEN
+                    hit_player(a);
+                }
                 return true;
             }
             if (profile_->kind(other_kind).flags & 0x4000) {
@@ -2349,17 +2426,16 @@ bool Engine::on_hit(int a, int b) {
             if ((profile_->kind(other_kind).flags & 0x4000) && o.state == 0) {
                 stamp_footprint(a);
                 o.state = 0x10;
-                // Each hit removes one body segment (8 px).  The 35-point
-                // award lands only when the body is gone (head + tail left).
-                if (o.w > 0x18) {
-                    o.w -= 8;
-                }
-                // Play the damage sound on every segment hit, including the
-                // final one (killaward itself is silent and only adds the 35
-                // points via a score popup).
-                sound(3, 0x1F);
-                if (o.w <= 0x18) {
+                // msg_snake() subtracts 8 from XL on every weapon hit and
+                // kills only when it drops *below* 24.  Stopping at 24 and
+                // killing on <= made it die one hit early.
+                o.w -= 8;
+                if (o.w < 0x18) {
                     killaward(a);
+                } else {
+                    // The original plays the segment-hit sound only when the
+                    // snake survives (JOBJ2.C:420-423).
+                    sound(3, 0x1F);
                 }
                 return true;
             }
@@ -2744,19 +2820,46 @@ int Engine::rnd(int mod) {
 }
 
 int Engine::view_x() const {
+    if (force_full_view_) {
+        return 0;
+    }
     return (hud_classic_ && !hud_hidden_) ? kClassicViewX : 0;
 }
 
+int Engine::modern_hud_height() const {
+    if (hud_font_scale_ == 100) {
+        return kModernBarH + kModernBarShadow;
+    }
+    const int glyph = std::max(8, (8 * hud_font_scale_ + 99) / 100);
+    const int pad = std::max(2, (2 * hud_font_scale_ + 50) / 100);
+    return std::max(kModernBarH, glyph + 2 * pad) + kModernBarShadow;
+}
+
 int Engine::view_y() const {
-    return (hud_classic_ && !hud_hidden_) ? kClassicViewY : 0;
+    if (force_full_view_) {
+        return 0;
+    }
+    if (hud_classic_ && !hud_hidden_) {
+        return kClassicViewY;
+    }
+    return hud_hidden_ ? 0 : modern_hud_height();
 }
 
 int Engine::view_w() const {
+    if (force_full_view_) {
+        return Framebuffer::W;
+    }
     return (hud_classic_ && !hud_hidden_) ? kClassicViewW : Framebuffer::W;
 }
 
 int Engine::view_h() const {
-    return (hud_classic_ && !hud_hidden_) ? kClassicViewH : Framebuffer::H;
+    if (force_full_view_) {
+        return Framebuffer::H;
+    }
+    if (hud_classic_ && !hud_hidden_) {
+        return kClassicViewH;
+    }
+    return hud_hidden_ ? Framebuffer::H : Framebuffer::H - modern_hud_height();
 }
 
 int Engine::view_center_x() const {
@@ -2827,7 +2930,25 @@ void Engine::follow_camera() {
         return std::max(-max_step, std::min(max_step, d));
     };
     cam_x_ += follow(tx, cam_x_, 16, 96);
-    cam_y_ += follow(ty, cam_y_, 24, 96);
+    if (cam_step_ != 0) {
+        // Looking up/down (crouch branch) stores +/-2 in cam_step_.  The
+        // original scrolls the camera with it even outside the edge zones;
+        // the centred follow above cannot see that input because the player
+        // itself does not move while crouching.
+        const int y_limit = 0x360;
+        const int lo = std::max(0, std::min(y_limit, p.y - 0x50));
+        const int hi = std::max(0, std::min(y_limit, p.y - 0x20));
+        const int target = cam_y_ + cam_step_;
+        if (target >= lo && target <= hi) {
+            cam_y_ = target;
+        } else if (cam_y_ > hi) {
+            cam_y_ = hi;
+        } else if (cam_y_ < lo) {
+            cam_y_ = lo;
+        }
+    } else {
+        cam_y_ += follow(ty, cam_y_, 24, 96);
+    }
 }
 
 void Engine::render_at(Framebuffer& fb, int x, int y, bool with_hud) {
@@ -2844,7 +2965,7 @@ void Engine::render_at(Framebuffer& fb, int x, int y, bool with_hud) {
         const BoardObject& oa = objects_[static_cast<size_t>(a)];
         const BoardObject& ob = objects_[static_cast<size_t>(b)];
         const auto layer = [](const BoardObject& o) {
-            if (o.kind == 20 || o.kind == 21 || o.kind == 32) {
+            if (o.kind == 20 || o.kind == 21 || o.kind == 32 || o.kind == 61) {
                 return -0x10000;
             }
             if (o.kind == 27) {
@@ -2854,7 +2975,12 @@ void Engine::render_at(Framebuffer& fb, int x, int y, bool with_hud) {
         };
         return layer(oa) < layer(ob);
     });
+    // Backdrop renders (menu, splash, ending, editor) must always cover the
+    // whole frame; the in-game HUD offset belongs only to the live viewport.
+    const bool saved_full = force_full_view_;
+    force_full_view_ = !with_hud;
     render(fb, with_hud, 1.0f);
+    force_full_view_ = saved_full;
 }
 
 void Engine::render(Framebuffer& fb, bool with_hud, float alpha) {
@@ -2881,8 +3007,10 @@ void Engine::render(Framebuffer& fb, bool with_hud, float alpha) {
             o.x = mix(o.prev_x, o.x);
             o.y = mix(o.prev_y, o.y);
         }
-        cam_x_ = mix(prev_cam_x_, cam_x_);
-        cam_y_ = mix(prev_cam_y_, cam_y_);
+        cam_x_ = std::max(0, std::min(Board::kCols * 16 - sim_view_w(),
+                                     mix(prev_cam_x_, cam_x_)));
+        cam_y_ = std::max(0, std::min(Board::kRows * 16 - sim_view_h(),
+                                     mix(prev_cam_y_, cam_y_)));
     }
 
     fb.clear(0);
@@ -2922,27 +3050,53 @@ void Engine::render(Framebuffer& fb, bool with_hud, float alpha) {
     int c1 = std::min(Board::kCols - 1, (cam_x_ + view_w()) >> 4);
     int r0 = cam_y_ >> 4;
     int r1 = std::min(Board::kRows - 1, (cam_y_ + view_h()) >> 4);
-    for (int c = c0; c <= c1; ++c) {
-        for (int r = r0; r <= r1; ++r) {
-            uint16_t id = map_[c * Board::kRows + r] & 0x3FFF;
-            uint16_t shape = tiles_.at(id).shape;
-            if (ext_visuals_) {
-                // Tile animation rewrites the live record's shape, so fall
-                // back to the pack override of the tile's original shape.
-                const int entry = (shape >> 8) & 0x3F;
-                const int index = shape & 0xFF;
-                if (!ext_visuals_->shape((entry << 8) | index)) {
-                    const uint16_t base = tiles_.base_shape(id);
-                    const int bentry = (base >> 8) & 0x3F;
-                    const int bindex = base & 0xFF;
-                    if (ext_visuals_->shape((bentry << 8) | bindex)) {
-                        shape = base;
-                    }
+    // Resolve a tile id to its shape, honouring external pack overrides.
+    auto shape_for = [&](uint16_t tile_id) -> uint16_t {
+        uint16_t sh = tiles_.at(tile_id).shape;
+        if (ext_visuals_) {
+            // Tile animation rewrites the live record's shape, so fall back to
+            // the pack override of the tile's original shape.
+            const int entry = (sh >> 8) & 0x3F;
+            const int index = sh & 0xFF;
+            if (!ext_visuals_->shape((entry << 8) | index)) {
+                const uint16_t base = tiles_.base_shape(tile_id);
+                const int bentry = (base >> 8) & 0x3F;
+                const int bindex = base & 0xFF;
+                if (ext_visuals_->shape((bentry << 8) | bindex)) {
+                    sh = base;
                 }
             }
-            draw_shape(fb, shape,
-                       c * 16 - cam_x_ + view_x() + tile_shift,
-                       r * 16 - cam_y_ + view_y(), bg_ok);
+        }
+        return sh;
+    };
+    for (int c = c0; c <= c1; ++c) {
+        for (int r = r0; r <= r1; ++r) {
+            const uint16_t id = map_[c * Board::kRows + r] & 0x3FFF;
+            const int sx = c * 16 - cam_x_ + view_x() + tile_shift;
+            const int sy = r * 16 - cam_y_ + view_y();
+            // msg_block() draws the tile to the left (pillars) or above (red
+            // platforms) first as a backdrop, then the tile's masked shape.
+            if (id >= 100 && id <= 102) {
+                if (c > 0) {
+                    const uint16_t bg =
+                        map_[(c - 1) * Board::kRows + r] & 0x3FFF;
+                    draw_shape(fb, shape_for(bg), sx, sy, bg_ok);
+                }
+                draw_shape(fb,
+                           static_cast<uint16_t>(shape_for(id) ^ 0x4000),
+                           sx, sy, true);
+            } else if (id >= 103 && id <= 105) {
+                if (r > 0) {
+                    const uint16_t bg =
+                        map_[c * Board::kRows + (r - 1)] & 0x3FFF;
+                    draw_shape(fb, shape_for(bg), sx, sy, bg_ok);
+                }
+                draw_shape(fb,
+                           static_cast<uint16_t>(shape_for(id) ^ 0x4000),
+                           sx, sy, true);
+            } else {
+                draw_shape(fb, shape_for(id), sx, sy, bg_ok);
+            }
         }
     }
 
@@ -4469,7 +4623,7 @@ void Engine::draw_text_page(Framebuffer& fb) {
             draw_text_font(fb, x + (w - sw) / 2, y, colour, 2, 6,
                            screen_label.c_str());
         }
-        const char* close = "ESC CLOSE";
+        const char* close = "ESC/ENTER CLOSE";
         const int cw = static_cast<int>(std::strlen(close)) * 6;
         draw_text_font(fb, x + w - cw - 2, y, colour, 2, 6, close);
     };
@@ -5017,27 +5171,12 @@ void Engine::draw_object(int i, Framebuffer& fb) {
             return;
 
         case 24:  // DOOR (1644:3a00)
-            // The 0xE05 marker is the world-map door/keyhole icon and the
-            // original only draws it while DGROUP:0x120E is set, i.e. on the
-            // hub map (25EB:09C0 sets it, ESC clears it).  Drawing it in a
-            // level put a red keyhole border at the bottom of every closed
-            // door, misaligned with the door art.  The original's two sliding
-            // panel shapes live in DGROUP 0x88F4/0x88FC, whose writer is not
-            // recovered, so the port leaves the map cells in place.
-            if (map_mode_) {
-                // Gem doors use the 16x16 MAPDOOR tile (0x0BE), whose own red
-                // corner markers outline the gem.  The 8x8 keyhole marker is
-                // for the key doors' 32-px art; drawing it over the gem just
-                // hid the gem and duplicated the outline.
-                const int col = o.x >> 4;
-                const int row = o.y >> 4;
-                const bool gem =
-                    col >= 0 && col < Board::kCols && row >= 0 &&
-                    row < Board::kRows &&
-                    (map_[col * Board::kRows + row] & 0x3FFF) == 0x0BE;
-                if (!gem) {
-                    draw_shape(fb, 0x0E05, x + 4, y + 0x0C, true);
-                }
+            // Reconstructed msg_door() draws the 0xE05 keyhole only when
+            // `designflag` is set (JOBJ.C:1115-1119), i.e. in the built-in
+            // level editor - not on the hub map.  The port's maker sets
+            // design_mode_ while it is open (except during playtest).
+            if (design_mode_) {
+                draw_shape(fb, 0x0E05, x + 4, y + 0x0C, true);
             }
             return;
 
@@ -5138,8 +5277,13 @@ void Engine::draw_object(int i, Framebuffer& fb) {
             const size_t shown =
                 std::min(o.text.size(), text_reveal_);
             const std::string part = o.text.substr(0, shown);
-            draw_text_font(fb, x, y + (eight ? 0 : 1),
-                           static_cast<uint8_t>(o.dx > 0 && o.dx < 16 ? o.dx : 7),
+            // fontcolor() negates XD then maps it through (abs&7)+8 for both
+            // EGA and VGA modes, so a stored dark-green 2 becomes light green
+            // 10.  Using XD directly made board text on jill3's bushes dark.
+            const int hi = -std::abs(o.dx);
+            const uint8_t colour = static_cast<uint8_t>(
+                hi >= 0 ? (hi & 7) + 8 : ((-hi) & 7) + 8);
+            draw_text_font(fb, x, y + (eight ? 0 : 1), colour,
                            eight ? 1 : 2, eight ? 8 : 6, part.c_str());
             return;
         }
@@ -5164,21 +5308,23 @@ void Engine::draw_object(int i, Framebuffer& fb) {
             return;
         }
 
-        case 67: {  // MAPDEMO (1a53:4df2): the "MAP" label
-            if (!map_mode_) {
-                return;  // hidden outside the hub / world-map board
-            }
-            int ts = profile_->kind(67).tileset;
-            // Frames 0x14..0x16 are M/A/P (0x10..0x13 spell DEMO and used to
-            // overlap here, leaving a stray trailing O).  Draw at a fixed
-            // viewport position so the label cannot drift with the camera.
-            static const int kBase = 0x14;
-            static const int kLen = 3;
-            const int sx = view_x() + 0x10;
-            // The modern HUD occupies the top 12 px; keep the label below it.
-            const int sy = view_y() + (hud_classic_ ? 4 : 16);
-            for (int k = 0; k < kLen; ++k) {
-                draw_shape(fb, (ts << 8) | ((kBase + k) & 0xFF),
+        case 67: {  // MAPDEMO (1a53:4df2): the "DEMO"/"MAP" watermark
+            // Original msg_mapdemo() draws whenever the video mode is not
+            // CGA (the port is always VGA-equivalent) and chooses the run by
+            // DX: 0 = "DEMO" (4 frames at 0x10), 1 = "MAP" (3 at 0x14).
+            // It has no map-mode guard - demos add the object on the fly.
+            const int ts = profile_->kind(67).tileset;
+            const bool show_demo = o.dx == 0;
+            const int base = show_demo ? 0x10 : 0x14;
+            const int len = show_demo ? 4 : 3;
+            // Use absolute viewport coordinates, not the object's world x/y:
+            // render_at() temporarily shifts cam_x_ for interpolated sprites,
+            // which would make the watermark drift by `object_shift`.  In
+            // design mode the object is not pinned, so draw at its own spot.
+            const int sx = design_mode_ ? x : view_x() + 0x10;
+            const int sy = design_mode_ ? y : view_y() + 4;
+            for (int k = 0; k < len; ++k) {
+                draw_shape(fb, (ts << 8) | ((base + k) & 0xFF),
                            sx + k * 16, sy, true);
             }
             return;
@@ -5391,7 +5537,12 @@ int Engine::add_obj(int kind, int x, int y) {
     // The original stores up to 0x100 records; boards themselves may contain
     // at most 192.  Dead records are compacted at the start of every tick
     // (FUN_26f4_2506), so this is not a per-frame spawn budget.
-    const int max = kObjectLimit;
+    // The original has objtype objs[maxobjs+2] and always writes the new
+    // record, even at the cap (returning maxobjs-1, a known off-by-one).  The
+    // two spare slots are what let late score popups and explosion particles
+    // appear during a heavy frame; refusing the spawn made them silently
+    // vanish.  Keep the same behaviour here.
+    const int max = kObjectLimit + 2;
     if (static_cast<int>(objects_.size()) >= max) {
         return -1;
     }
@@ -5405,7 +5556,9 @@ int Engine::add_obj(int kind, int x, int y) {
     o.prev_x = x;
     o.prev_y = y;
     objects_.push_back(o);
-    return static_cast<int>(objects_.size()) - 1;
+    const int idx = static_cast<int>(objects_.size()) - 1;
+    // At the cap the original writes the spare slot but returns maxobjs-1.
+    return idx >= kObjectLimit ? kObjectLimit - 1 : idx;
 }
 
 int Engine::map_tile(int col, int row) const {
@@ -5853,15 +6006,6 @@ void Engine::player_kill(int amount, int dir) {
     if (damage <= 0) {
         return;
     }
-    if (demo_health_floor_ && damage >= health()) {
-        // JN2DEM2: residual RNG divergence makes one extra demon/fireball
-        // connect late in the recorded roll.  The original run stays at one
-        // health pip there, so stop at 1 instead of forcing a respawn.
-        damage = health() - 1;
-        if (damage <= 0) {
-            return;
-        }
-    }
     int hp = health() - damage;
     if (hud_damage_flash_) {
         hud_flash_ticks_ = 2;
@@ -6157,15 +6301,6 @@ bool Engine::set_macro_records(std::vector<MacroRecord> records,
     for (int i = 0; i < pre_draw; ++i) {
         rng_ = rng_ * 0x015A4E35u + 1u;
     }
-    std::string macro_name = name;
-    while (!macro_name.empty() && macro_name.front() == '&') {
-        macro_name.erase(macro_name.begin());
-    }
-    const size_t slash = macro_name.find_last_of("/\\");
-    if (slash != std::string::npos) {
-        macro_name = macro_name.substr(slash + 1);
-    }
-    demo_health_floor_ = (macro_name == "jn2dem2.mac");
     // Do not let menu/pause inputs bleed into the first macro records.
     in_ = InputState{};
     latch1_ = false;
@@ -6192,7 +6327,6 @@ void Engine::stop_macro() {
     macro_held1_ = false;
     macro_held2_ = false;
     macro_key_ = 0;
-    demo_health_floor_ = false;
     rng_ = 0x3039;  // 1415:05B2 also reseeds to 12345 on stop
     in_ = InputState{};
 }
@@ -6546,15 +6680,25 @@ bool Engine::place_at_checkpoint(int level) {
     } else {
         x = cp.x & ~7;
         y = cp.y;
-        if (p.kind != 0x17) {
+        if (p.kind == 0x17) {
+            // TINY is moved with moveobj() to the checkpoint's cached player
+            // position in msg_checkpt() msg_touch (JOBJ.C:535-538), not to the
+            // flag's own x/y.  Fall back to the flag only if never populated.
+            if (cp.dx != 0 || cp.dy != 0) {
+                x = cp.dx;
+                y = cp.dy;
+            }
+        } else {
             y -= 0x10;
         }
         p.x = x;
         p.y = y;
         p.dx = 0;
         p.dy = 0;
-        p.state = 4;
-        p.p11 = 0;
+        if (p.kind != 0x17) {
+            p.state = 4;
+            p.p11 = 0;
+        }
         p.raise = 0;
         p.flags = 0;
         p.prev_x = p.x;
@@ -6707,8 +6851,10 @@ bool Engine::load_game(int slot, std::string& err) {
     objects_ = b.objects;
     sync_gems_from_header();
     // A save does not record the board name; the hub is the only board whose
-    // level id is 0 in the episodes that place MAPDEMO (Onesimus).
-    map_mode_ = (header_[0] | (header_[1] << 8)) == 0;
+    // level id is 0 in the episodes with an overworld.  A maker overworld is
+    // recognised by its TINY player object (a standard board record), so
+    // saved custom maps keep their map behaviour too.
+    map_mode_ = b.world_map() || (header_[0] | (header_[1] << 8)) == 0;
     hub_valid_ = false;
     hub_level_ = map_mode_ ? 0 : level_id();
     std::string save_board_name;

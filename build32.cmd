@@ -105,6 +105,12 @@ if errorlevel 8 goto :fail
 robocopy "%ROOT%external" "%STAGE%\external" /E /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto :fail
 
+rem --- empty game data folders (user supplies the actual game files) --------
+mkdir "%STAGE%\jillt" 2>nul
+copy /y "%ROOT%jillt\Jill Goes Here.txt" "%STAGE%\jillt\" >nul || goto :fail
+mkdir "%STAGE%\ONESIM" 2>nul
+copy /y "%ROOT%ONESIM\Onesimus goes here.txt" "%STAGE%\ONESIM\" >nul || goto :fail
+
 rem --- documentation and notices ---------------------------------------------
 for %%F in (README.md ENGINE.md MODS.md EXTASSETS.md EXTRACTOR_README.md
             IMPORT_README.md EDITOR_README.md BUILDING.md TOOLS_DATA.md

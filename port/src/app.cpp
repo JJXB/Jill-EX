@@ -102,7 +102,8 @@ void compose_stereo(Framebuffer& out, const Framebuffer& left,
     }
 }
 
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
+    defined(JILL_VITA)
 // --- console debug overlay --------------------------------------------------
 struct PerfStats {
     double fps = 0.0;
@@ -123,14 +124,20 @@ void draw_debug_overlay(Framebuffer& fb, Engine& engine, const PerfStats& p,
     char l0[48];
     char l1[48];
     char l2[48];
-    std::snprintf(l0, sizeof(l0), "DBG %5.1fFPS %5.1fMS", p.fps, p.frame_ms);
-    std::snprintf(l1, sizeof(l1), "T%4.1f D%4.1f P%4.1f MS", p.tick_ms,
-                  p.draw_ms, p.present_ms);
-    std::snprintf(l2, sizeof(l2), "A%5.1f/%5.1f MS", mix_ms, mix_budget_ms);
-    fb.fill_rect(1, 0, 196, 30, 0);
+    char l3[48];
+    std::snprintf(l0, sizeof(l0), "PERF %5.1fFPS %5.1fMS", p.fps,
+                  p.frame_ms);
+    std::snprintf(l1, sizeof(l1), "TICK %4.1f DRAW %4.1f MS", p.tick_ms,
+                  p.draw_ms);
+    std::snprintf(l2, sizeof(l2), "REND %4.1f CONV %4.1f PRES %4.1f",
+                  p.render_ms, p.conv_ms, p.present_ms);
+    std::snprintf(l3, sizeof(l3), "AUDIO %4.1f/%4.1f MS", mix_ms,
+                  mix_budget_ms);
+    fb.fill_rect(1, 0, 198, 39, 0);
     engine.draw_text(fb, 3, 2, 15, l0);
     engine.draw_text(fb, 3, 11, 7, l1);
     engine.draw_text(fb, 3, 20, 7, l2);
+    engine.draw_text(fb, 3, 29, 7, l3);
 }
 #endif  // JILL_PS4
 
@@ -154,6 +161,29 @@ void draw_touch_layout_bar(Framebuffer& fb, Engine& engine) {
     engine.draw_text(fb, 98, 96, 15, "DRAG TO MOVE");
 }
 #endif
+
+// Approximate input-lag diagnostics.  `interp_ms` is how far behind the
+// simulated tick the interpolated frame is; `response_ms` is the age of the
+// last input event at the moment this frame was drawn.  Neither is a true
+// end-to-end measurement (that needs a capture card / photodiode), but it
+// shows whether interpolation is adding a noticeable fraction of a tick.
+void draw_input_lag_overlay(Framebuffer& fb, Engine& engine, double interp_ms,
+                            double response_ms, double tick_ms) {
+    char l0[48];
+    char l1[48];
+    char l2[48];
+    std::snprintf(l0, sizeof(l0), "INPUT LAG");
+    std::snprintf(l1, sizeof(l1), "INTERP %5.1fMS %4.2fFR",
+                  interp_ms, tick_ms > 0.0 ? interp_ms / tick_ms : 0.0);
+    std::snprintf(l2, sizeof(l2), "RESPONSE %5.1fMS %4.2fFR",
+                  response_ms, tick_ms > 0.0 ? response_ms / tick_ms : 0.0);
+    const int w = 150;
+    const int x = Framebuffer::W - w - 2;
+    fb.fill_rect(x, 1, w, 30, 0);
+    engine.draw_text(fb, x + 2, 2, 15, l0);
+    engine.draw_text(fb, x + 2, 11, 7, l1);
+    engine.draw_text(fb, x + 2, 20, 7, l2);
+}
 
 void draw_fps_counter(Framebuffer& fb, Engine& engine, double fps) {
     if (fps < 0.5) {
@@ -632,9 +662,11 @@ struct Bindings {
     SDL_Scancode key1[ACT_COUNT] = {
         SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT, SDL_SCANCODE_UP,
         SDL_SCANCODE_DOWN, SDL_SCANCODE_Z, SDL_SCANCODE_X};
+    // Classic DOS defaults: arrows to move, Z jump, X throw.  Z/X stay as
+    // they were; the extra WASD/Space/Alt bindings are no longer implicit.
     SDL_Scancode key2[ACT_COUNT] = {
-        SDL_SCANCODE_A, SDL_SCANCODE_D, SDL_SCANCODE_W,
-        SDL_SCANCODE_UNKNOWN, SDL_SCANCODE_SPACE, SDL_SCANCODE_LALT};
+        SDL_SCANCODE_UNKNOWN, SDL_SCANCODE_UNKNOWN, SDL_SCANCODE_UNKNOWN,
+        SDL_SCANCODE_UNKNOWN, SDL_SCANCODE_UNKNOWN, SDL_SCANCODE_UNKNOWN};
     int pad[ACT_COUNT] = {-1, -1, -1, -1, SDL_CONTROLLER_BUTTON_A,
                           SDL_CONTROLLER_BUTTON_X};
 };
@@ -1855,6 +1887,8 @@ struct VideoSettings {
     int splash = -1;     // -1 auto, 0 off, N = games[N-1] splash
     bool interpolate = true;  // high-framerate smoothing (needs high_fps > 0)
     bool fps_counter = false; // frame-rate counter overlay
+    bool input_lag = false;   // interpolation/response lag overlay
+    bool perf_overlay = false; // per-stage CPU timing overlay
     int filter = 0;      // 0 none, 1 smooth (light blur), 2 CRT
     int scaler = 0;      // 0 integer, 1 fractional, 2 vertical, 3 bilinear, 4 fill
     int stereo = 0;      // 0 off, 1 row-interlaced, 2 half-width SBS
@@ -2290,6 +2324,11 @@ std::vector<std::string> menu_items(const Menu& m, bool started,
                 }
             }
             v.push_back("NEW LEVEL");
+            // Both styles use only standard object records.  The original
+            // games recognise a map by its "map" filename, so use the
+            // maker's SAVE MAP TO GAME DATA row after authoring one.
+            v.push_back("NEW MAP (BOARD)");
+            v.push_back("NEW MAP (OVERWORLD)");
             if (m.editor_game >= 0) {
                 for (const CustomLevelEntry& c :
                      custom_levels(games, m.editor_game)) {
@@ -2425,8 +2464,8 @@ std::vector<std::string> menu_items(const Menu& m, bool started,
                     std::string("PC SPEAKER: ") +
                         (m.pc_speaker ? "ON" : "OFF"),
                     std::string("MIDI OUT: ") + midi_device_label(audio),
-                    std::string("OPL CORE: ") +
-                        (audio.opl_core() == 1 ? "FMOPL" : "NUKED OPL3"),
+                    std::string("MUSIC MODE: ") +
+                        MusicPlayer::music_mode_name(audio.music_mode()),
                     "SOUND TEST",
                     "BACK"};
         case MenuScreen::Hud:
@@ -2450,6 +2489,10 @@ std::vector<std::string> menu_items(const Menu& m, bool started,
                         ui_scale_name(engine.hud_font_scale()),
                     std::string("NO HUD: ") +
                         (engine.hud_hidden() ? "ON" : "OFF"),
+                    std::string("INPUT LAG: ") +
+                        (video.input_lag ? "ON" : "OFF"),
+                    std::string("PERF: ") +
+                        (video.perf_overlay ? "ON" : "OFF"),
                     "BACK"};
         case MenuScreen::Menus:
             return {std::string("BORDER: ") +
@@ -3830,6 +3873,8 @@ int run_sdl(const Options& opt, Engine& engine,
     video.splash = opt.splash;
     video.interpolate = opt.interpolate;
     video.fps_counter = opt.fps_counter;
+    video.input_lag = opt.input_lag;
+    video.perf_overlay = opt.perf_overlay;
     video.filter = opt.filter;
     video.scaler = opt.scaler;
     video.stereo = kStereoEnabled && opt.stereo == 1 ? 1 : 0;
@@ -3956,7 +4001,7 @@ int run_sdl(const Options& opt, Engine& engine,
     music_player.set_volume(menu.music_volume / 100.0f);
     music_player.set_sfx_volume(menu.sfx_on ? menu.sfx_volume / 100.0f : 0.0f);
     music_player.set_pc_speaker(menu.pc_speaker);
-    music_player.set_opl_core(opt.opl_core);
+    music_player.set_music_mode(opt.music_mode);
     {
         std::string audio_err;
         jill_paths::trace("startup: opening audio");
@@ -4042,6 +4087,14 @@ int run_sdl(const Options& opt, Engine& engine,
     }
     bool game_started = !opt.board.empty();
     bool demo_active = false;  // playing a recorded attract demo
+    // Held-direction repeat for menus on pads and the Android on-screen pad.
+    // SDL only sends one BUTTONDOWN per press, so repeat is generated here.
+    // PSP repeats from the polled sceCtrl state instead.
+#ifndef JILL_PSP
+    Uint32 menu_nav_held_at = 0;
+    Uint32 menu_nav_last_at = 0;
+    int menu_nav_held = 0;
+#endif
     auto finish_demo = [&]() {
         demo_active = false;
         engine.stop_macro();
@@ -4140,6 +4193,11 @@ int run_sdl(const Options& opt, Engine& engine,
     // FPS counter: exponential average of the presentation interval.
     double fps_display = 0.0;
     uint64_t fps_last = SDL_GetPerformanceCounter();
+    uint64_t last_input_at = 0;  // for the input-lag overlay
+    float frame_alpha = 1.0f;    // interpolation fraction used by this frame
+    bool lag_pending = false;    // latch new stats on the next frame after input
+    double latched_interp_ms = 0.0;
+    double latched_response_ms = 0.0;
     uint32_t title_timer = SDL_GetTicks();
     // Editor: held-direction repeat for the gamepad cursor.
     int editor_pad_dx = 0;
@@ -4948,6 +5006,7 @@ int run_sdl(const Options& opt, Engine& engine,
                     } else if (dc == 1) {
                         if (start_demo(engine, games, menu.demo_game, 0,
                                        menu.hud_frame, menu.menu_frame)) {
+                            engine.ensure_demo_watermark();
                             demo_active = true;
                             menu.screen = MenuScreen::Closed;
                         }
@@ -4969,6 +5028,7 @@ int run_sdl(const Options& opt, Engine& engine,
                 if (sel < dc) {
                     if (start_demo(engine, games, menu.demo_game, sel,
                                    menu.hud_frame, menu.menu_frame)) {
+                        engine.ensure_demo_watermark();
                         demo_active = true;
                         menu.screen = MenuScreen::Closed;
                     }
@@ -5081,8 +5141,8 @@ int run_sdl(const Options& opt, Engine& engine,
                 } else if (nav == 5 && sel == 8) {
                     menu.screen = MenuScreen::Options;
                 } else if (sel == 6 && (nav == 5 || nav == 3 || nav == 4)) {
-                    const int next = (music_player.opl_core() + 1) % 2;
-                    music_player.set_opl_core(next);
+                    const int next = (music_player.music_mode() + 1) % 4;
+                    music_player.set_music_mode(next);
                 } else if (sel == 5 && (nav == 3 || nav == 4 || nav == 5)) {
                     const int count =
                         static_cast<int>(MusicPlayer::midi_devices().size());
@@ -5214,8 +5274,12 @@ int run_sdl(const Options& opt, Engine& engine,
                 }
                 break;
             case MenuScreen::Hud:
-                if (nav == 5 && sel == 10) {
+                if (nav == 5 && sel == 12) {
                     menu.screen = MenuScreen::Options;
+                } else if (sel == 11) {
+                    video.perf_overlay = !video.perf_overlay;
+                } else if (sel == 10) {
+                    video.input_lag = !video.input_lag;
                 } else if (sel == 9) {
                     engine.set_hud_hidden(!engine.hud_hidden());
                 } else if (sel == 8) {
@@ -5440,7 +5504,8 @@ int run_sdl(const Options& opt, Engine& engine,
                 const int boards = eg->board_count();
                 const std::vector<CustomLevelEntry> custom =
                     custom_levels(games, menu.editor_game);
-                const int custom_first = boards + 1;
+                const int custom_first =
+                    boards + 3;  // NEW LEVEL + two NEW MAP rows
                 const int back_row = custom_first +
                                      static_cast<int>(custom.size());
                 if (sel > back_row) {
@@ -5452,8 +5517,15 @@ int run_sdl(const Options& opt, Engine& engine,
                 }
                 const bool custom_row = sel >= custom_first;
                 const bool making_new = sel == boards;
+                const bool making_board_map = sel == boards + 1;
+                const bool making_overworld = sel == boards + 2;
+                const bool making_map = making_board_map || making_overworld;
+                const LevelEditor::MapStyle style =
+                    making_overworld ? LevelEditor::MapStyle::Overworld
+                    : making_board_map ? LevelEditor::MapStyle::Board
+                                       : LevelEditor::MapStyle::None;
                 std::string template_board;
-                if (making_new || custom_row) {
+                if (making_new || making_map || custom_row) {
                     if (boards > 0) {
                         template_board = eg->board(0);
                     }
@@ -5484,7 +5556,8 @@ int run_sdl(const Options& opt, Engine& engine,
                     menu.screen = MenuScreen::EditorBoards;
                     break;
                 }
-                if (making_new && !editor.new_level(engine, err)) {
+                if ((making_new || making_map) &&
+                    !editor.new_level(engine, err, style)) {
                     std::fprintf(stderr, "editor: new level: %s\n", err.c_str());
                     editor.close();
                     menu.screen = MenuScreen::EditorBoards;
@@ -5533,11 +5606,12 @@ int run_sdl(const Options& opt, Engine& engine,
     };
 
     jill_paths::trace("startup: entering main loop");
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
+    defined(JILL_VITA)
     PerfStats perf;
     uint64_t perf_last_frame = SDL_GetPerformanceCounter();
     uint64_t perf_log_at = perf_last_frame;
-#if defined(JILL_XBOX) || defined(JILL_PSP)
+#if defined(JILL_XBOX) || defined(JILL_PSP) || defined(JILL_VITA)
     // No console on a handheld/console: the periodic perf line in jill.log is
     // the only feedback when someone reports "it is slow" from a device.
     const bool perf_timing = true;
@@ -5561,7 +5635,8 @@ int run_sdl(const Options& opt, Engine& engine,
             }
         }
         fps_last = frame_start;
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
+    defined(JILL_VITA)
         if (perf_timing) {
             const double dt =
                 static_cast<double>(frame_start - perf_last_frame) / freq;
@@ -5746,6 +5821,11 @@ int run_sdl(const Options& opt, Engine& engine,
 #endif
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_KEYDOWN || ev.type == SDL_CONTROLLERBUTTONDOWN ||
+                ev.type == SDL_FINGERDOWN || ev.type == SDL_MOUSEBUTTONDOWN) {
+                last_input_at = SDL_GetPerformanceCounter();
+                lag_pending = true;
+            }
             if (editor.active() && !editor.playtest() &&
                 editor.touch_controls() &&
                 (ev.type == SDL_FINGERDOWN ||
@@ -6229,6 +6309,7 @@ int run_sdl(const Options& opt, Engine& engine,
                         ev.type == SDL_CONTROLLERBUTTONDOWN)) {
                 bool commit = false;
                 bool use_default = false;
+                bool cancel = false;
                 auto append_name = [&](const char* text) {
                     for (const char* p = text; p != nullptr && *p != '\0';
                          ++p) {
@@ -6256,7 +6337,8 @@ int run_sdl(const Options& opt, Engine& engine,
                         sc == SDL_SCANCODE_KP_ENTER) {
                         commit = true;
                     } else if (sc == SDL_SCANCODE_ESCAPE) {
-                        use_default = true;
+                        // Esc cancels the entry entirely: no score is written.
+                        cancel = true;
                     } else if (sc == SDL_SCANCODE_BACKSPACE) {
                         if (!score_entry.name.empty()) {
                             score_entry.name.pop_back();
@@ -6318,7 +6400,7 @@ int run_sdl(const Options& opt, Engine& engine,
                                 break;
                             case SDL_CONTROLLER_BUTTON_B:
                             case SDL_CONTROLLER_BUTTON_BACK:
-                                use_default = true;
+                                cancel = true;  // pad cancel = keyboard Esc
                                 break;
                             default:
                                 break;
@@ -6328,16 +6410,20 @@ int run_sdl(const Options& opt, Engine& engine,
                         commit = true;
                     } else if (b == SDL_CONTROLLER_BUTTON_B ||
                                b == SDL_CONTROLLER_BUTTON_BACK) {
-                        use_default = true;
+                        cancel = true;
                     }
                 }
-                if (commit || use_default) {
+                if (commit || use_default || cancel) {
                     score_keyboard.close();
                     if (use_default) {
                         score_entry.name.clear();
                     }
                     const bool to_menu = score_entry.to_menu;
-                    commit_hiscore_entry(score_entry, menu.hi_scores);
+                    if (cancel) {
+                        score_entry.active = false;
+                    } else {
+                        commit_hiscore_entry(score_entry, menu.hi_scores);
+                    }
                     if (to_menu) {
                         menu.screen = MenuScreen::Main;
                         menu.main_sel = 0;
@@ -6506,8 +6592,9 @@ int run_sdl(const Options& opt, Engine& engine,
                         menu_nav(nav);
                     }
                 }
-            } else if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+            } else if (ev.type == SDL_KEYDOWN) {
                 const SDL_Scancode sc = ev.key.keysym.scancode;
+                const bool repeating = ev.key.repeat;
                 if (engine.text_page_open()) {
                     switch (sc) {
                         case SDL_SCANCODE_UP: engine.scroll_text_page(-1); break;
@@ -6522,13 +6609,18 @@ int run_sdl(const Options& opt, Engine& engine,
                         case SDL_SCANCODE_RETURN:
                         case SDL_SCANCODE_KP_ENTER:
                         case SDL_SCANCODE_F1:
-                            engine.close_text_page();
+                            if (!repeating) {
+                                engine.close_text_page();
+                            }
                             break;
                         default: break;
                     }
                     continue;
                 }
                 if (demo_active) {
+                    if (repeating) {
+                        continue;
+                    }
                     // Esc/Enter leaves the demo; other keys are ignored so the
                     // recorded macro remains in charge of the inputs.
                     if (sc == SDL_SCANCODE_ESCAPE ||
@@ -6539,6 +6631,9 @@ int run_sdl(const Options& opt, Engine& engine,
                     continue;
                 }
                 if (menu.screen == MenuScreen::Noisemaker) {
+                    if (repeating) {
+                        continue;
+                    }
                     if (sc == SDL_SCANCODE_ESCAPE) {
                         restore_game_sfx();
                         noisemaker_engine.reset();
@@ -6553,6 +6648,9 @@ int run_sdl(const Options& opt, Engine& engine,
                     continue;
                 }
                 if (menu_open(menu) && menu.rebind_action >= 0) {
+                    if (repeating) {
+                        continue;
+                    }
                     if (sc == SDL_SCANCODE_ESCAPE) {
                         menu.rebind_action = -1;
                     } else {
@@ -6575,6 +6673,11 @@ int run_sdl(const Options& opt, Engine& engine,
                     default: break;
                 }
                 if (nav != 0) {
+                    // Arrow keys repeat for navigation; confirm/escape stay
+                    // edge-triggered so one press does one action.
+                    if (repeating && (nav == 5 || nav == 6)) {
+                        continue;
+                    }
                     if (nav == 6 && !menu_open(menu) && !select.open) {
                         menu.screen = MenuScreen::Main;  // Esc pauses
                         menu.main_sel = 0;
@@ -6633,9 +6736,9 @@ int run_sdl(const Options& opt, Engine& engine,
                         if (engine.text_pages_available()) {
                             engine.show_text_page(1);
                         } else {
-                            engine.show_message_box(
-                                "Reminder",
-                                "YOU CAN PRESS F1 AT ANY TIME TO GET HELP.");
+                            // Original JUNGLE.C puts the reminder in the
+                            // bottom message bar, not in a popup card.
+                            engine.put_bottom_msg("PRESS F1 FOR HELP!", 4);
                         }
                         break;
                     case SDL_SCANCODE_F2:
@@ -6934,14 +7037,76 @@ int run_sdl(const Options& opt, Engine& engine,
         if (paused) {
             accumulator = 0.0;  // pause the world while a menu is up
         }
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
+    defined(JILL_VITA)
         const uint64_t perf_tick_start = SDL_GetPerformanceCounter();
 #endif
+#ifndef JILL_PSP
+        // Pad / touch menu repeat.  SDL delivers one BUTTONDOWN per press and
+        // the touch pad emits synthetic button events, so neither repeats on
+        // its own.  PSP already repeats from the polled sceCtrl state.
+        bool touch_modal = false;
+#ifdef JILL_ANDROID
+        touch_modal = touch_layout_open;
+#endif
+        if (menu_open(menu) && !editor.active() && !score_entry.active &&
+            !engine.text_page_open() &&
+            menu.screen != MenuScreen::Noisemaker && menu.rebind_action < 0 &&
+            !touch_modal) {
+            int held = 0;
+            if (controller) {
+                if (SDL_GameControllerGetButton(
+                        controller, SDL_CONTROLLER_BUTTON_DPAD_UP)) {
+                    held = 1;
+                } else if (SDL_GameControllerGetButton(
+                               controller, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) {
+                    held = 2;
+                } else if (SDL_GameControllerGetButton(
+                               controller, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) {
+                    held = 3;
+                } else if (SDL_GameControllerGetButton(
+                               controller, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) {
+                    held = 4;
+                }
+            }
+#ifdef JILL_ANDROID
+            if (g_touch_enabled && held == 0) {
+                const touch::State& t = touch::current();
+                if (t.up) {
+                    held = 1;
+                } else if (t.down) {
+                    held = 2;
+                } else if (t.left) {
+                    held = 3;
+                } else if (t.right) {
+                    held = 4;
+                }
+            }
+#endif
+            const Uint32 now_nav = SDL_GetTicks();
+            if (held != menu_nav_held) {
+                menu_nav_held = held;
+                menu_nav_held_at = now_nav;
+                menu_nav_last_at = now_nav;
+            } else if (held != 0 && now_nav - menu_nav_held_at >= 280 &&
+                       now_nav - menu_nav_last_at >= 90) {
+                menu_nav(held);
+                menu_nav_last_at = now_nav;
+            }
+        } else {
+            menu_nav_held = 0;
+        }
+#endif
+        // The original's `designflag` is set by its built-in level editor.
+        // Our maker is the equivalent: MAPDEMO pinning and the DOOR keyhole
+        // marker follow it, not the hub/map flag.
+        engine.set_design_mode(editor.active() && !editor.playtest());
         while (accumulator >= step) {
             engine.tick();
             accumulator -= step;
         }
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
+    defined(JILL_VITA)
         if (perf_timing) {
             perf.tick_ms = perf_ema(
                 perf.tick_ms,
@@ -7019,7 +7184,8 @@ int run_sdl(const Options& opt, Engine& engine,
             music_player.play_sfx(s >> 8, s & 0xFF);
         }
 
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
+    defined(JILL_VITA)
         const uint64_t perf_draw_start = SDL_GetPerformanceCounter();
 #endif
         if (splash_active) {
@@ -7047,10 +7213,15 @@ int run_sdl(const Options& opt, Engine& engine,
         } else if (ending.active) {
             draw_ending_viewer(fb, engine, ending);
         } else {
+            // Interpolate from the previous logic tick (alpha 0) towards the
+            // current one (alpha ~1).  Starting at 0 is what makes the frame
+            // continuous across a tick boundary; offsetting alpha produced a
+            // visible backwards jump on every tick.
             const float alpha =
                 (!paused && video.interpolate && video.high_fps > 0)
                     ? static_cast<float>(accumulator / step)
                     : 1.0f;
+            frame_alpha = alpha;
             if (editor.active()) {
                 editor.render(fb, engine, alpha);
                 if (menu_open(menu)) {
@@ -7129,8 +7300,26 @@ int run_sdl(const Options& opt, Engine& engine,
         if (video.fps_counter) {
             draw_fps_counter(fb, engine, fps_display);
         }
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
-        if (opt.debug) {
+        if (video.input_lag) {
+            const uint64_t lag_now = SDL_GetPerformanceCounter();
+            const double tick_ms = step * 1000.0;
+            // Only re-read the stats on the first frame after an input; hold
+            // the latched values otherwise so they are easy to read.
+            if (lag_pending) {
+                latched_interp_ms = static_cast<double>(frame_alpha) * tick_ms;
+                latched_response_ms =
+                    last_input_at != 0 && lag_now > last_input_at
+                        ? static_cast<double>(lag_now - last_input_at) / freq *
+                              1000.0
+                        : 0.0;
+                lag_pending = false;
+            }
+            draw_input_lag_overlay(fb, engine, latched_interp_ms,
+                                   latched_response_ms, tick_ms);
+        }
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
+    defined(JILL_VITA)
+        if (opt.debug || video.perf_overlay) {
             draw_debug_overlay(fb, engine, perf, music_player.mix_ms(),
                                music_player.mix_budget_ms());
         }
@@ -7142,7 +7331,8 @@ int run_sdl(const Options& opt, Engine& engine,
         } else if (splash_active && splash_image.palette_ready) {
             out_pal = splash_image.palette;
         }
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
+    defined(JILL_VITA)
         const uint64_t perf_present_start = SDL_GetPerformanceCounter();
 #endif
 #ifdef JILL_PSP
@@ -7209,7 +7399,8 @@ int run_sdl(const Options& opt, Engine& engine,
             }
         }
 #endif
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
+    defined(JILL_VITA)
         if (perf_timing) {
             perf.draw_ms = perf_ema(
                 perf.draw_ms,
@@ -7221,7 +7412,8 @@ int run_sdl(const Options& opt, Engine& engine,
 #ifndef JILL_PSP
         screen->present(argb.data(), Framebuffer::W, Framebuffer::H);
 #endif
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
+#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
+    defined(JILL_VITA)
         if (perf_timing) {
             const uint64_t perf_now = SDL_GetPerformanceCounter();
             perf.present_ms = perf_ema(
@@ -7380,6 +7572,8 @@ int run_sdl(const Options& opt, Engine& engine,
         ini.set_int("video", "splash", video.splash);
         ini.set_bool("video", "interpolate", video.interpolate);
         ini.set_bool("video", "fps_counter", video.fps_counter);
+        ini.set_bool("video", "input_lag", video.input_lag);
+        ini.set_bool("video", "perf_overlay", video.perf_overlay);
         ini.set_int("video", "filter", video.filter);
         ini.set_int("video", "scaler", video.scaler);
         ini.set_bool("audio", "music", menu.music_on);
@@ -7388,7 +7582,8 @@ int run_sdl(const Options& opt, Engine& engine,
         ini.set_int("audio", "sfx_volume", menu.sfx_volume);
         ini.set_bool("audio", "pc_speaker", menu.pc_speaker);
         ini.set_int("audio", "midi_device", music_player.midi_device());
-        ini.set_int("audio", "opl_core", music_player.opl_core());
+        ini.set("audio", "music_mode",
+                MusicPlayer::music_mode_name(music_player.music_mode()));
         ini.set_bool("hud", "classic", engine.hud_classic());
         ini.set_bool("hud", "hidden", engine.hud_hidden());
         ini.set_bool("hud", "portrait", engine.hud_portrait());
@@ -7513,7 +7708,25 @@ int run_app(const Options& opt) {
         return 0;
     }
     if (games.empty()) {
-        std::fprintf(stderr, "no games found\n");
+        const std::string msg =
+            "No supported game files were found.\n\n"
+            "Put your extracted Jill 1/2/3 data in:\n  " +
+            jill_paths::resolve("jillt") +
+            "\n\nand your extracted Onesimus data in:\n  " +
+            jill_paths::resolve("ONESIM") +
+            "\n\nJill-EX does not include the original game data. "
+            "Run jill_extractor.py on your own copies of the games, "
+            "then start Jill-EX again.\n\nThe application will now close.";
+        std::fprintf(stderr, "%s\n", msg.c_str());
+#if defined(JILL_HAVE_SDL) && !defined(JILL_PSP) && !defined(JILL_VITA) && \
+    !defined(JILL_ANDROID)
+        if (SDL_InitSubSystem(SDL_INIT_VIDEO) == 0) {
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,
+                                     "Jill-EX: no game data", msg.c_str(),
+                                     nullptr);
+            SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        }
+#endif
         return 2;
     }
     // jill.ini [paths] overrides the manifest's local default directory.  The
@@ -7777,8 +7990,18 @@ int run_app(const Options& opt) {
         }
         const float vol =
             std::max(0, std::min(100, opt.music_volume)) / 100.0f;
+        int wav_core = 0;
+        int wav_player = 1;
+        int wav_patch = 0;
+        switch (opt.music_mode) {
+            case 1: wav_core = 1; break;
+            case 2: wav_patch = 1; break;
+            case 3: wav_core = 1; wav_player = 0; wav_patch = 2; break;
+            default: break;
+        }
         if (!MusicPlayer::render_wav(song, opt.dump_music, opt.music_seconds,
-                                     48000, vol, opt.opl_core, merr)) {
+                                     48000, vol, wav_core, merr,
+                                     wav_player, wav_patch)) {
             std::fprintf(stderr, "%s\n", merr.c_str());
             return 2;
         }

@@ -1,5 +1,7 @@
 #include "music.h"
 
+#include "cmf_patch_tables.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -57,6 +59,55 @@ const char* Music::opl_core_name(OplCore core) {
             return "FMOPL";
         default:
             return "NUKED OPL3";
+    }
+}
+
+const char* Music::cmf_player_name(CmfPlayer player) {
+    switch (player) {
+        case CmfPlayer::Fmdrv:
+            return "FMDRV";
+        default:
+            return "WORX";
+    }
+}
+
+void Music::set_cmf_player(CmfPlayer player) { player_ = player; }
+
+int Music::play_velocity(int velocity) const {
+    // CMFPLAY (WORX toolkit 2.01f) ignores the velocity byte and programmes
+    // every note at full volume; PLAYCMF (FMDRV) scales the patch's carrier
+    // level by velocity.  The disassembled players agree with the README's
+    // description of the audible difference (no fades under WORX).
+    return player_ == CmfPlayer::Worx ? 127 : velocity;
+}
+
+const char* Music::patch_set_name(PatchSet set) {
+    switch (set) {
+        case PatchSet::Worx:
+            return "WORX TABLE";
+        case PatchSet::Creative:
+            return "CREATIVE CMF";
+        default:
+            return "CMF FILE";
+    }
+}
+
+void Music::set_patch_set(PatchSet set) { patch_set_ = set; }
+
+const uint8_t* Music::patch_data(int program) const {
+    if (program < 0) {
+        return nullptr;
+    }
+    switch (patch_set_) {
+        case PatchSet::Worx:
+            return cmf_patches::kWorx[program % 128];
+        case PatchSet::Creative:
+            return cmf_patches::kCreative[program % 12];
+        default:
+            if (!song_ || program >= song_->instrument_count) {
+                return nullptr;
+            }
+            return song_->instruments[program];
     }
 }
 
@@ -296,10 +347,11 @@ void Music::write_instrument(int opl_ch, const uint8_t* ins) {
 }
 
 void Music::load_melodic(int opl_ch, int instrument) {
-    if (!song_ || instrument < 0 || instrument >= song_->instrument_count) {
+    const uint8_t* ins = patch_data(instrument);
+    if (!ins) {
         return;
     }
-    write_instrument(opl_ch, song_->instruments[instrument]);
+    write_instrument(opl_ch, ins);
 }
 
 void Music::load_operator(int op_off, const uint8_t* ins, bool carrier_half) {
@@ -312,11 +364,10 @@ void Music::load_operator(int op_off, const uint8_t* ins, bool carrier_half) {
 }
 
 void Music::load_percussion(int chan) {
-    const int prog = program_[chan];
-    if (!song_ || prog < 0 || prog >= song_->instrument_count) {
+    const uint8_t* ins = patch_data(program_[chan]);
+    if (!ins) {
         return;
     }
-    const uint8_t* ins = song_->instruments[prog];
     int c0ch = 7;
     switch (chan) {
         case 11:  // bass drum: both halves of OPL channel 6
@@ -345,17 +396,17 @@ void Music::load_percussion(int chan) {
     // single-operator drums are written with additive connection forced on.
     write_reg(static_cast<uint8_t>(0xC0 + c0ch),
               static_cast<uint8_t>(chan == 11 ? ins[10] : (ins[10] | 1)));
-    percussion_loaded_[chan] = prog;
+    percussion_loaded_[chan] = program_[chan];
 }
 
 void Music::set_carrier_volume(int opl_ch, int instrument, int velocity) {
-    if (!song_ || instrument < 0 || instrument >= song_->instrument_count) {
+    const uint8_t* ins = patch_data(instrument);
+    if (!ins) {
         return;
     }
-    const uint8_t* ins = song_->instruments[instrument];
     const int car = kModOff[opl_ch] + 3;
     write_reg(static_cast<uint8_t>(0x40 + car),
-              carrier_level(ins[3], velocity));
+              carrier_level(ins[3], play_velocity(velocity)));
 }
 
 // Writes the pitch registers.  `key_on` sets the B0 key bit for a sounding
@@ -465,16 +516,15 @@ void Music::note_on(int chan, int note, int velocity) {
         if (percussion_loaded_[chan] != program_[chan]) {
             load_percussion(chan);
         }
-        if (song_) {
-            const int prog = program_[chan];
-            if (prog >= 0 && prog < song_->instrument_count) {
-                const uint8_t* ins = song_->instruments[prog];
+        {
+            const uint8_t* ins = patch_data(program_[chan]);
+            if (ins) {
                 const int target = chan == 11 ? 0x13
                                    : (chan == 12) ? 0x14
                                    : (chan == 13) ? 0x12
                                    : (chan == 14) ? 0x15
                                                   : 0x11;
-                uint8_t level = carrier_level(ins[3], velocity);
+                uint8_t level = carrier_level(ins[3], play_velocity(velocity));
                 if (chan == 15) {
                     // The hi-hat sits well under the mix with the chip's TL
                     // scale; lift it 6 dB (8 TL steps) so the taps read

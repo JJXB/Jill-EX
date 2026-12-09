@@ -1,0 +1,6 @@
+Extract your Onesimus data files into this folder.
+
+Jill-EX does not include the original game data.  The extractor
+(jill_extractor.py) can pull the .sha, .dma, .vcl, .ddt and .one board files out
+of your legally owned copy of Onesimus.  Put the extracted files here, next to
+jill.ini, or point jill.ini [paths] onesimus at their location.

@@ -6,15 +6,34 @@ on the files you point it at; the game itself is not required.
 
 The port also has an in-engine editor: `LEVEL EDITOR` on the front-end main menu
 opens a mouse/keyboard/gamepad tile/object/header editor with an `F5` playtest
-toggle.  Its board selector has a `NEW LEVEL` row; `Esc`/pad `B` opens an editor
-menu with Save, Save As, Load, Save to Game Data, Paint Tool, Undo/Redo,
-Copy/Paste, Object Props, Place Presets, Playtest, Info, Help and Exit.
+toggle.  Its board selector has `NEW LEVEL`, `NEW MAP (BOARD)` and
+`NEW MAP (OVERWORLD)` rows.  The BOARD style is a normal side-view hub; the
+OVERWORLD style is top-down with no floor and a TINY (kind 23) player, like
+jill3's MAP.  `Esc`/pad `B` opens an editor menu with Save, Save As, Load,
+Save to Game Data, Paint Tool, Undo/Redo, Copy/Paste, Object Props, Place
+Presets, Playtest, Info, Help, "Save Map to Game Data" and Exit.  The Info
+screen's `WORLD MAP` field toggles the MAPDEMO watermark (kind 67; DX=0
+draws "DEMO", DX=1 draws "MAP").  MAPDEMO is not a map marker: the original
+source shows it is added during demo playback, gated on video mode and design
+mode.  The port recognises an overworld by its TINY player (kind 23) plus the
+hub board name.
+
+Maps are original-EXE compatible: they contain only standard object records,
+no custom header bytes or trailing data.  The originals gate map behaviour on
+a runtime map/video flag that no board file can force; the port stands in for
+it with the **board name**, and the retail hubs use that name too.  After
+authoring a map, use the maker's "SAVE MAP TO GAME DATA" row to write it as
+`map.jn1` / `map.jn2` / `map.jn3` / `map.one`.  MAPDEMO exists only in Jill
+2/3/Onesimus; original Jill 1 has 64 kinds and no MAPDEMO, so jill1 maps
+(including TINY overworlds) omit the label.
 The Save As / Load pickers choose among the original board and saved edits under
 `editor/<game>/`, and the menu can write the board into the game data folder
 after confirmation.  The editor also has undo/redo, object copy/paste,
 single/line/rectangle/flood tile tools, tile-region copy/paste, gem-door/key-door
 placeable presets, trigger-channel helpers, object property/string editing and a
-scrollable keyboard/controller/touch control reference.  Vita and Android also
+a START INVENTORY editor for the board's initial items (Up/Down pick a slot,
+Left/Right change its item ID), and a scrollable keyboard/controller/touch
+control reference.  Vita and Android also
 show an on-screen editor toolbar.  See the "Level editor (JILL MAKER)" section
 of `HOTKEYS.md` for the controls, `docs/editor-doors.md` for a worked guide
 to key/gem doors, trigger channels and the P13 link helper, and

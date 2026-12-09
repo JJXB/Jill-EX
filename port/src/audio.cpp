@@ -37,8 +37,12 @@ MusicPlayer::~MusicPlayer() { close(); }
 
 void MusicPlayer::rebuild_at(int rate) {
     const Music::OplCore core = music_.opl_core();
+    const Music::CmfPlayer player = music_.cmf_player();
+    const Music::PatchSet patches = music_.patch_set();
     music_ = Music(rate);
     music_.set_opl_core(core);
+    music_.set_cmf_player(player);
+    music_.set_patch_set(patches);
 }
 
 bool MusicPlayer::open(std::string& err) {
@@ -287,6 +291,131 @@ int MusicPlayer::opl_core() const {
         default:
             return 0;
     }
+}
+
+void MusicPlayer::set_cmf_player(int player) {
+#ifdef JILL_HAVE_SDL
+    if (device_ != 0) {
+        SDL_LockAudioDevice(device_);
+    }
+#endif
+    const Music::CmfPlayer next =
+        player == 0 ? Music::CmfPlayer::Fmdrv : Music::CmfPlayer::Worx;
+    if (music_.cmf_player() != next) {
+        music_.set_cmf_player(next);
+        if (last_song_ && !midi_active_ && !ext_music_) {
+            music_.start(last_song_);
+        }
+    }
+#ifdef JILL_HAVE_SDL
+    if (device_ != 0) {
+        SDL_UnlockAudioDevice(device_);
+    }
+#endif
+}
+
+int MusicPlayer::cmf_player() const {
+    return music_.cmf_player() == Music::CmfPlayer::Fmdrv ? 0 : 1;
+}
+
+void MusicPlayer::set_patch_set(int set) {
+#ifdef JILL_HAVE_SDL
+    if (device_ != 0) {
+        SDL_LockAudioDevice(device_);
+    }
+#endif
+    const Music::PatchSet next =
+        set == 1   ? Music::PatchSet::Worx
+        : set == 2 ? Music::PatchSet::Creative
+                   : Music::PatchSet::Cmf;
+    if (music_.patch_set() != next) {
+        music_.set_patch_set(next);
+        if (last_song_ && !midi_active_ && !ext_music_) {
+            music_.start(last_song_);
+        }
+    }
+#ifdef JILL_HAVE_SDL
+    if (device_ != 0) {
+        SDL_UnlockAudioDevice(device_);
+    }
+#endif
+}
+
+int MusicPlayer::patch_set() const {
+    switch (music_.patch_set()) {
+        case Music::PatchSet::Worx:
+            return 1;
+        case Music::PatchSet::Creative:
+            return 2;
+        default:
+            return 0;
+    }
+}
+
+const char* MusicPlayer::patch_set_name() const {
+    return Music::patch_set_name(music_.patch_set());
+}
+
+const char* MusicPlayer::music_mode_name(int mode) {
+    switch (mode) {
+        case 1:
+            return "FMOPL";
+        case 2:
+            return "WORX";
+        case 3:
+            return "FMDRV";
+        default:
+            return "NUKED OPL3";
+    }
+}
+
+void MusicPlayer::set_music_mode(int mode) {
+    const Music::OplCore core =
+        (mode == 1 || mode == 3) ? Music::OplCore::Fmopl
+                                 : Music::OplCore::Nuked;
+    const Music::CmfPlayer player =
+        mode == 3 ? Music::CmfPlayer::Fmdrv : Music::CmfPlayer::Worx;
+    // The tables extracted from the DOS players did not survive translation
+    // to OPL register values (several records contain bytes that are not
+    // valid operator settings), so every mode now uses the patches embedded
+    // in the CMF itself.  WORX/FMDRV differ by velocity behaviour instead.
+    const Music::PatchSet patches = Music::PatchSet::Cmf;
+#ifdef JILL_HAVE_SDL
+    if (device_ != 0) {
+        SDL_LockAudioDevice(device_);
+    }
+#endif
+    if (music_.opl_core() != core || music_.cmf_player() != player ||
+        music_.patch_set() != patches) {
+        music_.set_opl_core(core);
+        music_.set_cmf_player(player);
+        music_.set_patch_set(patches);
+        if (last_song_ && !midi_active_ && !ext_music_) {
+            music_.start(last_song_);
+        }
+    }
+#ifdef JILL_HAVE_SDL
+    if (device_ != 0) {
+        SDL_UnlockAudioDevice(device_);
+    }
+#endif
+}
+
+int MusicPlayer::music_mode() const {
+    if (music_.cmf_player() == Music::CmfPlayer::Fmdrv &&
+        music_.patch_set() == Music::PatchSet::Creative &&
+        music_.opl_core() == Music::OplCore::Fmopl) {
+        return 3;
+    }
+    if (music_.cmf_player() == Music::CmfPlayer::Worx &&
+        music_.patch_set() == Music::PatchSet::Worx &&
+        music_.opl_core() == Music::OplCore::Nuked) {
+        return 2;
+    }
+    if (music_.opl_core() == Music::OplCore::Fmopl) {
+        return 1;
+    }
+    return 0;
 }
 
 void MusicPlayer::play(std::shared_ptr<const CmfSong> song) {
@@ -609,9 +738,9 @@ void MusicPlayer::callback(void* user, uint8_t* stream, int len) {
         self->mix_budget_ms_ = static_cast<float>(
             static_cast<double>(out_frames) * 1000.0 / self->psp_device_rate_);
     }
-#elif defined(JILL_XBOX)
+#elif defined(JILL_XBOX) || defined(JILL_VITA)
     // Report the mixer cost in the perf line: on these targets the callback
-    // shares the only CPU core with the game loop.
+    // shares the CPU with the game loop, so an overrun shows up as crackle.
     const uint64_t start = SDL_GetPerformanceCounter();
     self->mix(stream, len);
     const uint64_t stop = SDL_GetPerformanceCounter();
@@ -768,7 +897,8 @@ void write_le32(std::FILE* f, uint32_t v) {
 
 bool MusicPlayer::render_wav(const CmfSong& song, const std::string& path,
                              double seconds, int sample_rate, float volume,
-                             int opl_core, std::string& err) {
+                             int opl_core, std::string& err, int cmf_player,
+                             int patch_set) {
     if (seconds <= 0.0) {
         seconds = 5.0;
     }
@@ -782,6 +912,11 @@ bool MusicPlayer::render_wav(const CmfSong& song, const std::string& path,
         core = Music::OplCore::Fmopl;
     }
     music.set_opl_core(core);
+    music.set_cmf_player(cmf_player == 0 ? Music::CmfPlayer::Fmdrv
+                                         : Music::CmfPlayer::Worx);
+    music.set_patch_set(patch_set == 1   ? Music::PatchSet::Worx
+                        : patch_set == 2 ? Music::PatchSet::Creative
+                                         : Music::PatchSet::Cmf);
     music.start(shared);
 
     const int frames = static_cast<int>(seconds * sample_rate);

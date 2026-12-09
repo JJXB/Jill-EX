@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -62,6 +63,55 @@ struct Board {
     bool save(const std::string& path, std::string& err) const;
     // Board payload without the `extra` tail, for embedding in a save.
     void encode(std::vector<uint8_t>& out) const;
+
+    // Both records are ordinary board objects, so authored maps need no new
+    // file format, header field or trailing data: they stay byte-compatible
+    // with the original board format.  The originals recognise their hub by
+    // board NAME plus a runtime flag that no board file can force; the port
+    // stands in with the board name, plus TINY as the overworld avatar.
+    //
+    //   MAPDEMO (kind 67) is NOT a map marker.  The reconstructed source
+    //     (JOBJ2.C msg_mapdemo) shows a demo watermark: dx=0 draws "DEMO",
+    //     dx=1 draws "MAP", gated on video mode and `designflag`.  It is only
+    //     added during demo playback (JUNGLE.C).  Only Jill 2/3/Onesimus have
+    //     the kind; original Jill 1 has 64 kinds (0..63).
+    //   TINY (kind 23) is the 4x10 top-down map avatar and IS the portable
+    //     marker, present in every Jill including Jill 1.
+    bool has_map_demo() const {
+        for (const BoardObject& o : objects) {
+            if (o.kind == 67) {
+                return true;
+            }
+        }
+        return false;
+    }
+    bool has_map_avatar() const {
+        // Only object 0 is the player; other kind-23 records can be morphs.
+        return !objects.empty() && objects[0].kind == 23;
+    }
+    bool world_map() const { return has_map_avatar(); }
+    void set_map_demo(bool on) {
+        if (!on) {
+            objects.erase(
+                std::remove_if(objects.begin(), objects.end(),
+                               [](const BoardObject& o) { return o.kind == 67; }),
+                objects.end());
+            return;
+        }
+        if (has_map_demo()) {
+            return;
+        }
+        BoardObject demo;
+        demo.kind = 67;  // MAPDEMO, 64x16 where the kind exists
+        demo.x = 32;
+        demo.y = 10;
+        demo.w = 64;
+        demo.h = 16;
+        demo.dx = 1;
+        demo.prev_x = demo.x;
+        demo.prev_y = demo.y;
+        objects.push_back(demo);
+    }
 
     int level_id() const { return header[0] | (header[1] << 8); }
     int health() const { return header[2] | (header[3] << 8); }

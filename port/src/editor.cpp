@@ -20,14 +20,65 @@ constexpr int kTouchRows = 2;
 constexpr int kTouchButtons = kTouchCols * kTouchRows;
 constexpr int kTouchBarH = kTouchRows * 20;
 constexpr int kTouchBarY = Framebuffer::H - kTouchBarH;
-constexpr int kEditorMenuRows = 22;
+constexpr int kEditorMenuRows = 24;
 constexpr int kEditorMenuPageRows = 10;
 constexpr int kEditorMenuPages =
     (kEditorMenuRows + kEditorMenuPageRows - 1) / kEditorMenuPageRows;
 constexpr int kPropFields = 15;
 constexpr int kPresetRows = 2;
 constexpr int kHelpVisible = 14;
-constexpr int kInfoFields = 6;
+constexpr int kInfoFields = 7;
+
+const char* inventory_name(int id) {
+    switch (id) {
+        case 1: return "KEY";
+        case 2: return "KNIFE";
+        case 3: return "GEM";
+        case 8: return "SPINBLADE";
+        case 9: return "FEATHER";
+        case 10: return "SHIELD";
+        default: return id == 0 ? "-" : "ITEM";
+    }
+}
+
+// Original Jill 1 has 64 kinds (0..63); MAPDEMO (67) only exists in Jill 2/3
+// and Onesimus.  Seeding it on a jill1 board would produce an unknown kind in
+// the original EXE, so only seed where the kind is real.
+bool supports_map_demo(const Engine& engine) {
+    return engine.game().id != "jill1";
+}
+
+// Object 0 is the player record.  TINY (23) is present in every episode, so a
+// top-down overworld works in jill1 as well as jill3.
+void set_map_avatar(Engine& engine, Board& board, bool on) {
+    if (board.objects.empty()) {
+        return;
+    }
+    BoardObject& p = board.objects[0];
+    if (on) {
+        if (p.kind == 23) {
+            return;
+        }
+        const KindInfo& k = engine.profile().kind(23);
+        p.kind = 23;
+        p.w = k.width > 0 ? k.width : 4;
+        p.h = k.height > 0 ? k.height : 10;
+        p.x = 32;
+        p.y = 48;
+    } else {
+        if (p.kind != 23) {
+            return;
+        }
+        const KindInfo& k = engine.profile().kind(0);
+        p.kind = 0;
+        p.w = k.width > 0 ? k.width : 16;
+        p.h = k.height > 0 ? k.height : 32;
+        p.x = 64;
+        p.y = (Board::kRows - 2) * 16 - p.h;
+    }
+    p.prev_x = p.x;
+    p.prev_y = p.y;
+}
 constexpr int kTilePalCols = 10;
 constexpr int kTilePalRows = 7;
 constexpr int kTilePalPage = kTilePalCols * kTilePalRows;
@@ -419,22 +470,27 @@ bool LevelEditor::open_path(Engine& engine, const std::string& path,
     return true;
 }
 
-bool LevelEditor::new_level(Engine& engine, std::string& err) {
+bool LevelEditor::new_level(Engine& engine, std::string& err,
+                            MapStyle style) {
     if (!open_) {
         err = "editor is not open";
         return false;
     }
+    const bool overworld = style == MapStyle::Overworld;
     board_ = Board{};
-    // A two-row floor makes the new board immediately playable; everything
-    // else is left empty for the author to paint.
-    const int floor = engine.theme_tile(true);
-    const uint16_t floor_id =
-        static_cast<uint16_t>((floor >= 0 ? floor : 0) & 0x3FFF);
-    for (int c = 0; c < kBoardCols; ++c) {
-        board_.map[static_cast<size_t>(c) * kBoardRows + (kBoardRows - 1)] =
-            floor_id;
-        board_.map[static_cast<size_t>(c) * kBoardRows + (kBoardRows - 2)] =
-            floor_id;
+    // A two-row floor makes a normal board (including a side-view hub board)
+    // immediately playable.  An overworld is top-down like jill3's MAP, so
+    // leave it open for the author to paint.
+    if (!overworld) {
+        const int floor = engine.theme_tile(true);
+        const uint16_t floor_id =
+            static_cast<uint16_t>((floor >= 0 ? floor : 0) & 0x3FFF);
+        for (int c = 0; c < kBoardCols; ++c) {
+            board_.map[static_cast<size_t>(c) * kBoardRows + (kBoardRows - 1)] =
+                floor_id;
+            board_.map[static_cast<size_t>(c) * kBoardRows + (kBoardRows - 2)] =
+                floor_id;
+        }
     }
     BoardObject player;
     player.kind = 0;
@@ -448,12 +504,22 @@ bool LevelEditor::new_level(Engine& engine, std::string& err) {
     board_.objects.push_back(player);
     board_.header.fill(0);
     board_.header[2] = 6;  // default health
+    // TINY and MAPDEMO are ordinary object records: no custom header byte,
+    // magic value or trailing data, so the saved board is a valid original
+    // board.  MAPDEMO is only the "MAP" watermark, not the map marker.
+    if (overworld) {
+        set_map_avatar(engine, board_, true);
+    }
+    if (style != MapStyle::None && supports_map_demo(engine)) {
+        board_.set_map_demo(true);
+    }
 
     selected_obj_ = -1;
     anchor_valid_ = false;
     dirty_ = true;
     show_tiles_ = show_objects_ = show_help_ = show_info_ = show_files_ =
-        show_props_ = show_game_confirm_ = show_presets_ = false;
+        show_props_ = show_game_confirm_ = show_presets_ = show_inventory_ =
+            false;
     preset_ = Preset::None;
     text_input_active_ = false;
     region_valid_ = false;
@@ -476,7 +542,10 @@ bool LevelEditor::new_level(Engine& engine, std::string& err) {
     engine.finish_dialogs();
     engine.close_message_box();
     engine.close_text_page();
-    set_status("NEW LEVEL " + save_name_ + " - F2 SAVE");
+    const char* what = style == MapStyle::Overworld ? "NEW OVERWORLD "
+                       : style == MapStyle::Board    ? "NEW MAP BOARD "
+                                                     : "NEW LEVEL ";
+    set_status(std::string(what) + save_name_ + " - F2 SAVE");
     return true;
 }
 
@@ -497,6 +566,7 @@ void LevelEditor::close() {
     show_props_ = false;
     show_game_confirm_ = false;
     show_presets_ = false;
+    show_inventory_ = false;
     preset_ = Preset::None;
     text_input_active_ = false;
     touch_pan_ = false;
@@ -523,9 +593,14 @@ bool LevelEditor::handle_key(Key key, Engine& engine) {
     if (playtest_) {
         if (key == Key::Playtest) {
             stop_playtest(engine);
-        } else if (key == Key::Escape) {
-            // Escape/back/circle first dismisses an in-game dialog and leaves
-            // the playtest running; a second press returns to the editor.
+        } else if (key == Key::Escape ||
+                   (key == Key::Confirm &&
+                    (engine.text_page_open() ||
+                     engine.caption_popup_active() ||
+                     engine.message_box_open()))) {
+            // Escape/back/circle (or confirm) dismisses an in-game dialog and
+            // leaves the playtest running; a second Escape returns to the
+            // editor.  Confirm without a dialog is still gameplay input.
             if (engine.text_page_open()) {
                 engine.close_text_page();
                 set_status("PLAYTEST - DIALOG CLOSED");
@@ -580,11 +655,15 @@ bool LevelEditor::handle_key(Key key, Engine& engine) {
         return false;
     }
 
-    // Overlay dismissal first: Esc/Menu closes the panel, not the editor.
+    // Overlay dismissal first: Esc/Menu closes any panel, not the editor.
+    // Enter also closes the read-only info / object-doc panels; panels that
+    // use Enter to pick a row (files, menu, presets, props) keep Esc only.
     if (show_tiles_ || show_objects_ || show_help_ || show_info_ ||
         show_files_ || show_menu_ || show_props_ || show_presets_ ||
-        show_obj_doc_ || show_game_confirm_) {
-        if (key == Key::Escape || key == Key::Menu) {
+        show_obj_doc_ || show_inventory_ || show_game_confirm_) {
+        const bool read_only = show_info_ || show_obj_doc_ || show_inventory_;
+        if (key == Key::Escape || key == Key::Menu ||
+            (key == Key::Confirm && read_only)) {
             show_tiles_ = false;
             show_objects_ = false;
             show_help_ = false;
@@ -594,9 +673,21 @@ bool LevelEditor::handle_key(Key key, Engine& engine) {
             show_props_ = false;
             show_presets_ = false;
             show_obj_doc_ = false;
+            show_inventory_ = false;
             show_game_confirm_ = false;
             return false;
         }
+    }
+    if (show_inventory_) {
+        if (key == Key::Up) {
+            inventory_sel_ = (inventory_sel_ + 15) % 16;
+        } else if (key == Key::Down) {
+            inventory_sel_ = (inventory_sel_ + 1) % 16;
+        } else if (key == Key::Left || key == Key::Right) {
+            adjust_inventory(inventory_sel_, key == Key::Left ? -1 : 1,
+                             engine);
+        }
+        return false;
     }
     if (show_obj_doc_) {
         if (key == Key::Up) {
@@ -2225,7 +2316,7 @@ void LevelEditor::draw_object_doc(Framebuffer& fb, Engine& engine) {
                          shortened(lines[idx], 47).c_str());
     }
     char footer[96];
-    std::snprintf(footer, sizeof(footer), "%d/%d  UP/DN SCROLL  ESC CLOSE",
+    std::snprintf(footer, sizeof(footer), "%d/%d  UP/DN SCROLL  ESC/ENTER CLOSE",
                   obj_doc_scroll_ + 1, static_cast<int>(lines.size()));
     engine.draw_text(fb, x + 10, y + h - 10, 11, footer);
 }
@@ -2415,6 +2506,23 @@ void LevelEditor::save_to_game_data(Engine& engine) {
     dirty_ = false;
     set_status("SAVED TO GAME DATA: " + name);
     std::printf("editor: saved game data %s\n", path.c_str());
+}
+
+void LevelEditor::ask_save_as_map(Engine& engine) {
+    std::string ext = engine.game().board_ext;
+    if (ext.empty()) {
+        ext = ".jn1";
+    }
+    if (ext[0] != '.') {
+        ext.insert(ext.begin(), '.');
+    }
+    // The original EXEs treat the hub board as a map by its filename; there
+    // is no object or header bit that can force it.  Writing "map" is the
+    // only board-file change that makes a custom map original-compatible.
+    save_name_ = "map" + ext;
+    show_menu_ = false;
+    show_game_confirm_ = true;
+    set_status("SAVE MAP AS " + save_name_ + " - CONFIRM");
 }
 
 void LevelEditor::draw_game_save_confirm(Framebuffer& fb, Engine& engine) {
@@ -3086,6 +3194,13 @@ void LevelEditor::place_object(Engine& engine) {
     o.y = clamp_int(snap_grid(cursor_wy_), 0, Board::kRows * 16 - o.h);
     o.prev_x = o.x;
     o.prev_y = o.y;
+    // On an overworld, CHECKPT dx/dy is the cached map-avatar position used
+    // when returning from a level.  Seed it at placement so a node authored
+    // in the maker behaves like a retail map entrance from the first visit.
+    if (brush_kind_ == 12 && board_.has_map_avatar()) {
+        o.dx = o.x;
+        o.dy = o.y;
+    }
     board_.objects.push_back(o);
     selected_obj_ = static_cast<int>(board_.objects.size()) - 1;
     dirty_ = true;
@@ -3356,6 +3471,10 @@ void LevelEditor::adjust_info(int delta, Engine& engine) {
             lo = 0;
             hi = 255;
             break;
+        case 6:  // WORLD MAP toggle
+            lo = 0;
+            hi = 1;
+            break;
         default:
             lo = 0;
             hi = 999999999;
@@ -3389,6 +3508,17 @@ void LevelEditor::adjust_info(int delta, Engine& engine) {
             wr16(&board_.header[42], clamp_int(v, lo, hi));
             break;
         }
+        case 6: {
+            // MAPDEMO (kind 67) is the "DEMO"/"MAP" watermark (DX selects the
+            // run).  TINY (kind 23) is a separate avatar style set by NEW MAP
+            // (OVERWORLD); this toggle only adds/removes the label object.
+            if (!supports_map_demo(engine)) {
+                set_status("MAPDEMO NOT IN JILL 1");
+                return;
+            }
+            board_.set_map_demo(!board_.has_map_demo());
+            break;
+        }
         default: {
             value32 = rd32(&board_.header[44]);
             value32 = static_cast<uint32_t>(
@@ -3399,7 +3529,10 @@ void LevelEditor::adjust_info(int delta, Engine& engine) {
     }
     dirty_ = true;
     apply(engine);
-    set_status("BOARD HEADER CHANGED");
+    set_status(info_sel_ == 6
+                   ? (board_.has_map_demo() ? "MAP LABEL ON - MAPDEMO SEEDED"
+                                            : "MAP LABEL OFF - MAPDEMO REMOVED")
+                   : "BOARD HEADER CHANGED");
 }
 
 void LevelEditor::page_palettes(int delta) {
@@ -3443,6 +3576,8 @@ void LevelEditor::render(Framebuffer& fb, Engine& engine, float alpha) {
         draw_kind_palette(fb, engine);
     } else if (show_info_) {
         draw_info(fb, engine);
+    } else if (show_inventory_) {
+        draw_inventory(fb, engine);
     } else if (show_files_) {
         draw_file_picker(fb, engine);
     } else if (show_menu_) {
@@ -3824,6 +3959,66 @@ void LevelEditor::draw_kind_palette(Framebuffer& fb, Engine& engine) {
                      "CLICK OBJECT  WHEEL/[/] PAGE  ESC CLOSE");
 }
 
+void LevelEditor::adjust_inventory(int slot, int delta, Engine& engine) {
+    if (slot < 0 || slot >= 16) {
+        return;
+    }
+    std::array<int, 16> items{};
+    const int old_count =
+        std::min(16, static_cast<int>(rd16(&board_.header[4])));
+    for (int i = 0; i < old_count; ++i) {
+        items[static_cast<size_t>(i)] = rd16(&board_.header[6 + i * 2]);
+    }
+    int id = items[static_cast<size_t>(slot)] + delta;
+    // The DOS exe defines inv_player..inv_invin (0..10); higher IDs have no
+    // HUD shape or handler, so keep authored boards original-compatible.
+    id = clamp_int(id, 0, 10);
+    items[static_cast<size_t>(slot)] = id;
+
+    // Keep the header's item list compact: zero means an empty slot and the
+    // engine counts every entry up to header[4].
+    int count = 0;
+    for (int i = 0; i < 16; ++i) {
+        if (items[static_cast<size_t>(i)] != 0) {
+            items[static_cast<size_t>(count++)] = items[static_cast<size_t>(i)];
+        }
+    }
+    for (int i = count; i < 16; ++i) {
+        items[static_cast<size_t>(i)] = 0;
+    }
+    wr16(&board_.header[4], count);
+    for (int i = 0; i < 16; ++i) {
+        wr16(&board_.header[6 + i * 2], items[static_cast<size_t>(i)]);
+    }
+    dirty_ = true;
+    apply(engine);
+    char status[64];
+    std::snprintf(status, sizeof(status), "START ITEM %d: %s", slot + 1,
+                  inventory_name(id));
+    set_status(status);
+}
+
+void LevelEditor::draw_inventory(Framebuffer& fb, Engine& engine) {
+    const int x = 4;
+    const int y = 16;
+    const int w = 312;
+    const int h = 172;
+    engine.draw_menu_window(fb, x, y, w, h);
+    engine.draw_text(fb, x + 8, y + 8, 15, "START INVENTORY");
+    const int count = rd16(&board_.header[4]);
+    for (int i = 0; i < 16; ++i) {
+        const int id = i < count ? rd16(&board_.header[6 + i * 2]) : 0;
+        char line[64];
+        std::snprintf(line, sizeof(line), "%c %2d %-10s ID %2d",
+                      i == inventory_sel_ ? '>' : ' ', i + 1,
+                      inventory_name(id), id);
+        engine.draw_text(fb, x + 10, y + 24 + i * 8,
+                         i == inventory_sel_ ? 15 : 10, line);
+    }
+    engine.draw_text(fb, x + 8, y + h - 12, 10,
+                     "UP/DN SLOT  LEFT/RIGHT ID  ESC/ENTER CLOSE");
+}
+
 void LevelEditor::draw_info(Framebuffer& fb, Engine& engine) {
     const int x = 4;
     const int y = 16;
@@ -3833,7 +4028,8 @@ void LevelEditor::draw_info(Framebuffer& fb, Engine& engine) {
     engine.draw_text(fb, x + 8, y + 8, 15, "BOARD INFO");
 
     const char* labels[kInfoFields] = {"LEVEL ID", "HEALTH", "ITEM COUNT",
-                                       "SCORE", "DAMAGE FLASH", "SCORE COPY"};
+                                       "SCORE",    "DAMAGE FLASH",
+                                       "SCORE COPY", "WORLD MAP"};
     char values[kInfoFields][24] = {};
     std::snprintf(values[0], sizeof(values[0]), "%u", rd16(&board_.header[0]));
     std::snprintf(values[1], sizeof(values[1]), "%u", rd16(&board_.header[2]));
@@ -3843,6 +4039,10 @@ void LevelEditor::draw_info(Framebuffer& fb, Engine& engine) {
     std::snprintf(values[4], sizeof(values[4]), "%u", rd16(&board_.header[42]));
     std::snprintf(values[5], sizeof(values[5]), "%lu",
                   static_cast<unsigned long>(rd32(&board_.header[44])));
+    std::snprintf(values[6], sizeof(values[6]), "%s",
+                  board_.has_map_avatar() ? "OVERWORLD (TINY)"
+                  : board_.has_map_demo() ? "LABEL ONLY"
+                                          : "OFF");
 
     for (int i = 0; i < kInfoFields; ++i) {
         const int ry = y + 26 + i * 16;
@@ -3854,7 +4054,7 @@ void LevelEditor::draw_info(Framebuffer& fb, Engine& engine) {
     engine.draw_text(fb, x + 8, y + h - 20, 10,
                      "UP/DOWN FIELD  LEFT/RIGHT CHANGE");
     engine.draw_text(fb, x + 8, y + h - 10, 10,
-                     "CHANGES APPLY TO THE LIVE BOARD  ESC CLOSE");
+                     "CHANGES APPLY TO THE LIVE BOARD  ESC/ENTER CLOSE");
 }
 
 bool LevelEditor::activate_menu_row(int row, Engine& engine) {
@@ -3945,6 +4145,14 @@ bool LevelEditor::activate_menu_row(int row, Engine& engine) {
             show_props_ = false;
             open_object_doc();
             break;
+        case 21:
+            ask_save_as_map(engine);
+            break;
+        case 22:
+            show_menu_ = false;
+            show_inventory_ = true;
+            inventory_sel_ = 0;
+            break;
         default:  // EXIT TO MAIN MENU
             close();
             return true;
@@ -3968,7 +4176,7 @@ void LevelEditor::draw_editor_menu(Framebuffer& fb, Engine& engine) {
         "PLACE PRESETS...", "PLAYTEST",  "BOARD INFO",
         "HELP",          "MINIMAP",      "CURSOR PX",
         "RESIZE OBJECT", "PAD TEXT INPUT", "OBJECT DOC",
-        "EXIT TO MAIN MENU"};
+        "SAVE MAP TO GAME DATA", "START INVENTORY", "EXIT TO MAIN MENU"};
     char paint_row[32];
     const char* tool = paint_mode_ == PaintMode::Single
                            ? "SINGLE"

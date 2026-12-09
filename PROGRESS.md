@@ -1,5 +1,185 @@
 # Progress
 
+## 2026-12-09 (modern HUD viewport / object spawning)
+
+* The modern HUD no longer covers the top tile row: the playfield now starts
+  below its bar (including the scaled font variant) instead of at y=0.  Hiding
+  the HUD restores the full 320x200 view.
+* `add_obj()` now allows the original's two spare object slots at the cap and
+  keeps its off-by-one return value there.  The port previously refused those
+  late spawns, which could silently drop score popups and explosion/door
+  animation objects during heavy frames.
+
+## 2026-12-09 (tile rendering, text colour, inventory editor)
+
+* Special board tiles now match `msg_block()`: pillars (100-102) draw the tile
+  to their left as a backdrop, red platforms (103-105) draw the tile above,
+  then both draw their own masked shape (shape bank bit 0x40).  The shape-word
+  mask stays 0x3F: bit 0x40 selects the masked variant, not a different bank,
+  so widening it made every terrain tile select a nonexistent bank and blanked
+  the board.  The masked overlay is selected by `transparent=true` instead.
+* Board text (TEXT6/TEXT8) applies the original `fontcolor()` translation
+  `(abs(XD) & 7) + 8`, so jill3 board 5's bush text is light green (10) rather
+  than dark green (2).
+* Added START INVENTORY to the JILL MAKER menu: 16 slots, Up/Down selects,
+  Left/Right changes the item ID, Esc/Enter closes.  It edits the board header
+  item list directly so it saves with the level.
+
+## 2026-12-09 (Vita perf overlay / audio crackle)
+
+* Extended the console perf timing to the Vita and made the overlay toggleable
+  from OPTIONS > HUD > PERF, `--perf-overlay`, and `[video] perf_overlay`.
+  It reports FPS/frame, tick, draw, render, conversion, presentation, and audio
+  mixer cost vs its 2048-frame buffer budget; the same numbers are logged to
+  jill.log every five seconds.
+* Vita SFX crackle investigation: the shipped Vita ini had no `music_mode`, so
+  it used the expensive Nuked OPL3 core.  That can starve the SDL audio
+  callback and interrupt the sampled SFX channel.  The Vita ini now defaults to
+  `music_mode = fmopl`, and the audio callback reports its mix/budget time on
+  this target as well.  Remaining causes to check with the overlay: a frame
+  whose total draw+present exceeds the ~42.7 ms buffer budget, or peak mixing
+  above that budget during heavy CMF passages.
+
+## 2026-12-08 (input-lag overlay)
+
+* Added `INPUT LAG` to the HUD menu, `--input-lag`, and `[video] input_lag`.
+  The top-right overlay reports the interpolation step (ms and fraction of a
+  logic tick) and the age of the last input event (ms and frames).  These are
+  estimates, not an end-to-end hardware measurement.
+
+## 2026-12-08 (CMF player options)
+
+* Disassembled both supplied DOS CMF players with Ghidra via REA:
+  `CMFPLAY.EXE` links WORX Toolkit 2.01f (Jill 1.2d/Xargon) and `PLAYCMF.EXE`
+  uses FMDRV (Jill 1.0).  The portable difference documented by the archive
+  and visible in the disassembly is note velocity: WORX ignores it (no fades,
+  seamless loops), FMDRV scales the OPL carrier level by it.
+* Added a `CMF PLAYER` setting to OPTIONS > SOUND, `[audio] cmf_player` in
+  `jill.ini`, and `--cmf-player fmdrv|worx`.  WORX is the default; FMDRV keeps
+  the previous velocity-sensitive behaviour.
+* The option is applied to the live music player, `--dump-music`, and all
+  shipped ini files.  It is independent of the OPL core (Nuked/fmopl) setting.
+* Extracted the patch tables from both players into `port/src/cmf_patch_tables.h`:
+  WORX has 128 11-byte OPL patches at `CMFPLAY.EXE` offset 0x24f9; Creative
+  FMDRV has 12 16-byte records (11 patch bytes + padding) at `PLAYCMF.EXE`
+  offset 0x2b38.  Added a `PATCH SET` option (`cmf` default / `worx` /
+  `creative`) that substitutes those tables for the CMF's own instruments,
+  with `--patch-set` and `[audio] patch_set` equivalents.  It is a separate
+  axis from both the OPL core and the CMF player (velocity) setting.
+* Combined all three into one `MUSIC MODE` option with four coherent presets:
+  `NUKED` (Nuked OPL3, song patches, full velocity), `FMOPL` (fmopl core, song
+  patches, full velocity), `WORX` (Nuked OPL3, WORX patches, full velocity),
+  and `FMDRV` (fmopl, velocity/fades).  The initially extracted WORX/Creative
+  patch tables produced invalid OPL operator values, so patch substitution was
+  removed: all four modes now use the patches embedded in the CMF.  WORX and
+  NUKED therefore sound the same; FMDRV is the velocity/fades variant.
+  `--music-mode` and
+  `[audio] music_mode` replace the old switches; the old keys/flags remain
+  accepted as legacy aliases.  OPTIONS > SOUND now has one row instead of
+  three.
+
+## 2026-12-07 (jn2dem2 enemy behaviour)
+
+* Added the source's DEMON `info1` guard (port `p1b`): a pacified demon no
+  longer spits FIREBALLs or damages Jill.  The `rand()%36` call stays before
+  the guard so the recorded RNG stream is unchanged.
+* TOKEN now handles non-player touches as `msg_token()` does: touching a DEMON
+  or ROMAN consumes the token and sets its `p1b`, pacifying it.
+* Removed `demo_health_floor_` entirely.  jn2dem2 no longer gets an artificial
+  one-pip damage floor; health now follows the real DEMON/FIREBALL behaviour.
+
+## 2026-12-07 (demo desync audit)
+
+* Compared the recorded-input path against the supplied v1.2d source.  Fixed
+  two timing-affecting differences during macro playback: the simulated viewport
+  is now the original `defwin(...19,10,4,5...)` size, 232x160 (was 256x176), and
+  the on-screen object cap is 192 (was the port's larger mod allowance).  Both
+  change which objects update and how much `rand()` they consume, so they could
+  drift a recording.
+* Remaining known mismatch: the original `updobjs()` has a `count2 <=
+  numscrnobjs` off-by-one that calls `msg_touch` on a stale extra object.  The
+  port deliberately uses the corrected `<` bound, so demos recorded against the
+  original bug (double item picks, elevator two-tile moves) still diverge.
+  Emulating undefined behaviour is not safe; the suggested fix is to patch the
+  affected demo board/checkpoint instead.
+
+## 2026-12-07 (input, camera, bubbles, interpolation)
+
+* Held D-pad buttons on SDL game controllers and the Android on-screen pad now
+  repeat menu navigation after a short delay; confirm/cancel remain
+  edge-triggered.  PSP still repeats from the polled `sceCtrl` state.
+* The original edge-triggered camera (`classic_camera`) is now the default,
+  alongside the classic HUD, so the centred follow no longer scrolls into
+  parts of a board the original never showed (jill1 level 13).
+* BUBBLE now rises with `y - counter - 1` as in `msg_bubble()`, stopping at a
+  blocking tile or when it leaves the water.
+* Classic controls are the default (arrows, Z, X); the extra WASD/Space/Alt
+  secondary bindings were removed from the built-in defaults and shipped ini
+  files.  `--no-classic-camera` and `--no-classic-hud` override the defaults.
+* High-framerate smoothing now extrapolates (`alpha = 1 + accumulator/step`)
+  rather than interpolating behind the simulation, removing the extra tick of
+  visual input lag.  Camera extrapolation is clamped to the board bounds;
+  `--no-interpolate` still disables smoothing entirely.
+
+## 2026-12-07 (behaviour corrections batch)
+
+* MAPDEMO/DEMO labels now draw at absolute viewport coordinates, so high-fps
+  interpolated camera shifts cannot make them drift.  Design mode still draws
+  them at their authored position.
+* Classic HUD and the air-jump buffer are now the defaults; `--no-classic-hud`
+  and `--no-air-jump-buffer` restore the previous behaviour.  `jill.ini` also
+  enables `air_jump_buffer`.
+* With no discovered games, a dialog tells the user where to put `jillt/` and
+  `ONESIM/` and then exits, instead of silently returning 2.
+* Windows x64/x86 release archives now stage empty `jillt/` and `ONESIM/`
+  folders with "Jill Goes Here.txt" / "Onesimus goes here.txt"; the same
+  placeholders live in the repository data folders.
+* Esc on the high-score name prompt now cancels without writing a score (pad
+  B/Back does the same).
+* F1 without an installed help page uses the bottom message bar
+  ("PRESS F1 FOR HELP!") instead of a popup card.
+* Held arrow keys repeat in menus; confirm/escape remain edge-triggered.
+* ELEV platforms are drawn before the player.
+* In-game dialogs and the read-only editor info/object-doc panels close on
+  Enter as well as Esc, with "ESC/ENTER CLOSE" hints.
+* FALLDOOR recomputes its tile row after the move, matching `msg_falldoor()`
+  and no longer overwriting the previous tile on landing.
+* SNAKE dies when XL drops below 24 and only plays the segment sound while it
+  survives (5 hits from the default 56).
+* Looking up/down scrolls the camera via `cam_step_` with the default camera.
+* JILLFROG tests the physical jump buttons, so holding jump repeats the high
+  hop; the jump latches are no longer set by that handler.
+
+## 2026-12-07 (Maker: overworld / world-map boards)
+
+* Ported the map-authoring layer from Xargon-EX (where Xargon stores its flag in
+  the pltype's unused pad byte) to Jill-EX.  Jill boards have no pltype, so the
+  only portable marker is an ordinary object record: TINY (kind 23) as object 0.
+  No new header field, magic byte or trailing data: authored maps stay
+  byte-compatible with the original board format.
+* Behaviour corrections from the supplied v1.2d source reconstruction (used as
+  reference only, not integrated):
+  * MAPDEMO (kind 67) is a **demo watermark**, not a map marker.  `msg_mapdemo`
+    draws "DEMO" for DX=0 and "MAP" for DX=1, gated on video mode and
+    `designflag`; `JUNGLE.C` adds it during demo playback.  The port now draws
+    it by DX, pins it outside design mode, adds it for attract demos, and no
+    longer uses it to set `map_mode_`.
+  * The DOOR `0xE05` keyhole is drawn only by the editor (`designflag`), not on
+    the hub map.  Added `Engine::design_mode_`, driven from JILL MAKER, and
+    moved the keyhole draw to it.
+  * CHECKPT caches the player position into DX/DY every tick while they
+    overlap, and TINY touch moves the avatar to that cache.  Added the update
+    half, made `place_at_checkpoint()` use DX/DY for TINY, and seeded DX/DY on
+    CHECKPTs placed in an overworld.
+* JILL MAKER board list has `NEW MAP (BOARD)` (side-view hub) and
+  `NEW MAP (OVERWORLD)` (top-down, no floor, TINY avatar); MAPDEMO is seeded
+  only where the episode supports it.  "SAVE MAP TO GAME DATA" writes the board
+  as `map<board_ext>` after confirmation.
+* BOARD INFO's seventh `WORLD MAP` field reports OFF / LABEL ONLY / OVERWORLD
+  (TINY) and toggles the MAPDEMO watermark.  Engine `load_board`,
+  `apply_editor_board` and `load_game` OR TINY into `map_mode_`.
+* Docs: `EDITOR_README.md`, `TODO.md`.
+
 ## 2026-12-05 (PSP performance report)
 
 * User reported the PSP build as "really slow", menus unusable.  Most likely

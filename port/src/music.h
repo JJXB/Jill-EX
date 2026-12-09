@@ -14,6 +14,15 @@
 class Music {
 public:
     enum class OplCore { Nuked, Fmopl };
+    // The two CMF playback libraries used by the original games.  FMDRV is
+    // the early Jill 1.0 driver: note velocity scales the OPL volume, so
+    // songs can fade out.  WORX (Jill 1.2d / Xargon) ignores velocity and
+    // plays every note at full volume, so endings do not fade.
+    enum class CmfPlayer { Fmdrv, Worx };
+    // Instrument source.  Cmf uses the patches stored in the song (the normal
+    // game behaviour); Worx/Creative substitute the tables extracted from the
+    // two DOS CMF players.
+    enum class PatchSet { Cmf, Worx, Creative };
 
     explicit Music(int sample_rate = 48000);
 
@@ -22,6 +31,16 @@ public:
     void set_opl_core(OplCore core);
     OplCore opl_core() const { return core_; }
     static const char* opl_core_name(OplCore core);
+
+    // Selects the CMF sequencer behaviour.  Changing it restarts the song
+    // (the app does this) so note volumes are rebuilt by the new driver.
+    void set_cmf_player(CmfPlayer player);
+    CmfPlayer cmf_player() const { return player_; }
+    static const char* cmf_player_name(CmfPlayer player);
+
+    void set_patch_set(PatchSet set);
+    PatchSet patch_set() const { return patch_set_; }
+    static const char* patch_set_name(PatchSet set);
 
     void reset();
     void start(std::shared_ptr<const CmfSong> song);
@@ -59,6 +78,9 @@ private:
     // Load a rhythm-mode patch the way SBFMDRV's set_instrument() does.
     void load_percussion(int chan);
     void set_carrier_volume(int opl_ch, int instrument, int velocity);
+    int play_velocity(int velocity) const;
+    // Resolves a program number to the selected instrument table.
+    const uint8_t* patch_data(int program) const;
     void driver_reset();
     void release_note(int chan, int note);
     void update_transpose(int chan);
@@ -68,6 +90,8 @@ private:
     NukedOpl nuked_;
     FmOpl fmopl_;
     OplCore core_ = OplCore::Nuked;
+    CmfPlayer player_ = CmfPlayer::Worx;
+    PatchSet patch_set_ = PatchSet::Cmf;
 
     void reset_cores();
     void write_reg(uint8_t reg, uint8_t value);
