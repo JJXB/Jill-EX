@@ -776,11 +776,6 @@ private:
     InputState in_;
     bool latch1_ = false;
     bool latch2_ = false;
-    // Physical button state before the jump/throw latches are applied.  The
-    // original's frog form tests fire1/fire2 directly, so holding jump gives
-    // a high hop on every landing.
-    bool btn1_held_ = false;
-    bool btn2_held_ = false;
     bool has_player_ = false;
     std::shared_ptr<const ExternalVisuals> ext_visuals_;
     uint8_t ext_palette_[768] = {};

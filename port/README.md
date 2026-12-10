@@ -146,8 +146,8 @@ The game opens on a main menu.  Esc pauses and returns to it at any time.
 * **CONTROLS** -> one row per action (`MOVE LEFT/RIGHT/UP/DOWN`, `JUMP`,
   `THROW`) showing both keyboard slots and the pad button.  Enter on a row
   captures the next key press (or controller button) into slot 1; Esc cancels the
-  capture.  `RESET DEFAULTS` restores the built-in bindings and `BACK` returns to
-  OPTIONS.
+  capture.  `RESET CONTROLS TO DEFAULT` restores the built-in bindings
+  (Z/Left Shift jump, X/Left Alt throw) and `BACK` returns to OPTIONS.
 * **GAMEPLAY** -> optional gameplay changes.
   * `FIRE WHILE CROUCHED`: the original clears the facing field while crouching,
     so Jill cannot throw.  With this on she keeps the last facing direction,

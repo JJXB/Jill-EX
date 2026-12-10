@@ -1,21 +1,13 @@
 * Post 1.0
-  * Demos
-    * JN2DEM2
-      * by T192/R23, demon is out of sync as the throw mid-air doesn't connect with it as it should.
-    * JN1DEMO
-      * DEM3 desync due to change in frog behaviour or engine fixes from src? - T3104/R384 area, gets caught on edge of water pool
-  * restore the level 3 entry key if you enter another level(6/7) before unlocking the door
   * "Not sure how I did it, but after finishing level 2 I kept slamming Enter,
     and maybe the spacebar/alt to skip the message, and it restarted the level.
     Didn't work the third time." - fix reverted (broke input on game start);
     needs a reproduction.
   * Experimental: 4:3 Aspect Ratio mode/display?
-  * Z/X and Shift/Alt both have the same functions by default (so Z/Shift for jump and X/Alt for Weapons)
-  * "Reset Controls to Default" option in controls option
-  * The "modern" HUD is blocking the view to the topmost row of tiles in the viewport. You should either make the HUD transparent or shrink the viewport to make sure the topmost row of tiles remains fully visible. Jill 2 level 17 has a gem at the top of the level that would be hidden behind the modern HUD. Levels 4 and 12 of Jill 3 have deadly spikes in the top row of the level that would also be partially hidden behind the HUD.
-  * Jill-EX often fails to spawn new objects (score numbers, door opening animations, etc.)
   * I don't know if you have been able to fix the demo playback problem for the main demo yet. It's obvious that the demo goes out of sync at the end of the "Jull Goes Underground" demo level. I think the desync in Jill-EX happens because it doesn't have the same bug that the original Jill had. The updobjs function in JMAN.C checks one object too many when checking for object vs. object collisions. This means Jill sometimes touches the same object twice (this is why the original game sometimes adds two knives to the inventory when you pick up a knife). It can also cause Jill to get hurt by the flame of a torch after the flame itself has already vanished. This bug also pops up at the end of the "Land of Eternal Weirdness" level during demo playback. The bug causes the elevator at the end to move Jill up by 2 tiles during one frame instead of just 1 tile. This means the level ends one frame too soon and the rest of the demo goes out of sync. NewRisingSun's patches for Jill fixed the bug in the DOS version, which then caused the demo desync. I suggested to fix that problem by editing the 1.DEM level file and increasing the height of the checkpoint object that ends the level (0-based object index: 82) by 16 pixels (extending down) to let Jill touch the checkpoint 1 frame earlier and let the rest of the demo play as intended.
 * Done
+ * The "modern" HUD is blocking the view to the topmost row of tiles in the viewport. You should either make the HUD transparent or shrink the viewport to make sure the topmost row of tiles remains fully visible. Jill 2 level 17 has a gem at the top of the level that would be hidden behind the modern HUD. Levels 4 and 12 of Jill 3 have deadly spikes in the top row of the level that would also be partially hidden behind the HUD.
+  * Jill-EX often fails to spawn new objects (score numbers, door opening animations, etc.)
   * DONE 2026-12-07: Jill Maker map modes - NEW MAP (BOARD) and NEW MAP
   (OVERWORLD), BOARD INFO WORLD MAP field, and SAVE MAP TO GAME DATA (writes
   `map<ext>`).  The only portable map marker is a standard TINY object;

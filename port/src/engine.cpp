@@ -515,8 +515,6 @@ void Engine::set_input(int h, int v, bool btn1_down, bool btn2_down) {
 
     // The original latches are cleared when the physical button is released;
     // the player sets them when it consumes a jump/throw (26F4 tail).
-    btn1_held_ = btn1_down;
-    btn2_held_ = btn2_down;
     if (!btn1_down) {
         latch1_ = false;
     }
@@ -6223,12 +6221,16 @@ int demo_rng_pre_draw(const std::string& macro) {
         const char* macro;
         int draws;
     } kPreDraw[] = {
-        // The original demo inherits the boot/title RNG stream.  This offset
-        // reproduces the recording's health: the first DEMON stays on its
-        // platform long enough for Jill's first blade throw to hit it, and no
-        // fireball connects around T196/R25 or T406/R52.  The earlier 14-draw
-        // value let the same stream hit her at tick 200.
-        {"jn2dem2.mac", 198},
+        // The original demo inherits the boot/title RNG stream.  12 draws
+        // reproduces the recording under the 232x160 macro sim view: the
+        // first DEMON stays in its lava pit until ~T178, rises to meet
+        // Jill's T193 blade throw (kill at T198, score events at T198/262/
+        // ~360) and no fireball connects around T196 or T406 (hp=6 there).
+        // The earlier 198 was calibrated under the 256x176 sim view; when
+        // that view was restored to 232x160 the offset went stale - the
+        // first rnd(36)==0 landed on the demon's 9th active tick, sending
+        // it out of the pit at ~T135 and the blade missed.
+        {"jn2dem2.mac", 12},
     };
     for (const auto& p : kPreDraw) {
         if (name == p.macro) {
@@ -6518,20 +6520,23 @@ void Engine::process_pending_warp() {
         }
     } else if (c == '!') {
         // Leaving a level: the original restores the stashed `temp` board.
-        // Health and keys come from that copy, but no carried non-gem item
-        // survives; only Jill's unspent gems are put back.
+        // Health and keys come from that copy.  Items picked up inside the
+        // finished level do not survive (only its gems do), but the items
+        // the stashed board itself held - the level-3 entry key and the
+        // feather power-up picked up on the world map - must come back
+        // with it, or entering another level first would lose them.
+        const int carried_gems = gems_;
         if (restored_hub) {
             header_ = hub_backup_.header;
-        }
-        const int carried_gems = gems_;
-        header_[4] = 0;
-        header_[5] = 0;
-        for (int i = 0; i < kMaxInventory * 2; ++i) {
-            header_[6 + i] = 0;
-        }
-        apply_gem_count(carried_gems);
-        if (restored_hub) {
+            apply_gem_count(carried_gems);
             hub_backup_.header = header_;
+        } else {
+            header_[4] = 0;
+            header_[5] = 0;
+            for (int i = 0; i < kMaxInventory * 2; ++i) {
+                header_[6 + i] = 0;
+            }
+            apply_gem_count(carried_gems);
         }
     }
     header_[0x26] = saved_score[0];

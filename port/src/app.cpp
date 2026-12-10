@@ -662,11 +662,11 @@ struct Bindings {
     SDL_Scancode key1[ACT_COUNT] = {
         SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT, SDL_SCANCODE_UP,
         SDL_SCANCODE_DOWN, SDL_SCANCODE_Z, SDL_SCANCODE_X};
-    // Classic DOS defaults: arrows to move, Z jump, X throw.  Z/X stay as
-    // they were; the extra WASD/Space/Alt bindings are no longer implicit.
+    // Classic DOS defaults: arrows to move, Z jump, X throw, with Left
+    // Shift as a second jump key and Left Alt as a second throw key.
     SDL_Scancode key2[ACT_COUNT] = {
         SDL_SCANCODE_UNKNOWN, SDL_SCANCODE_UNKNOWN, SDL_SCANCODE_UNKNOWN,
-        SDL_SCANCODE_UNKNOWN, SDL_SCANCODE_UNKNOWN, SDL_SCANCODE_UNKNOWN};
+        SDL_SCANCODE_UNKNOWN, SDL_SCANCODE_LSHIFT, SDL_SCANCODE_LALT};
     int pad[ACT_COUNT] = {-1, -1, -1, -1, SDL_CONTROLLER_BUTTON_A,
                           SDL_CONTROLLER_BUTTON_X};
 };
@@ -674,7 +674,7 @@ struct Bindings {
 void reset_bindings(Bindings& b) { b = Bindings{}; }
 
 // Analog stick deadzone, in percent of full tilt.  25% matches the old fixed
-// 8000/32767 threshold; RESET DEFAULTS returns here.
+// 8000/32767 threshold; RESET CONTROLS TO DEFAULT returns here.
 constexpr int kPadDeadzoneDefault = 25;
 constexpr int kPadDeadzoneStep = 5;
 constexpr int kPadDeadzoneMax = 50;
@@ -715,9 +715,20 @@ void load_bindings_ini(const IniFile& ini, Bindings& b,
             if (!first.empty()) {
                 b.key1[a] = SDL_GetScancodeFromName(first.c_str());
             }
-            b.key2[a] = (second.empty() || legacy_s_down)
-                            ? SDL_SCANCODE_UNKNOWN
-                            : SDL_GetScancodeFromName(second.c_str());
+            // Shipped inis from before the Shift/Alt defaults carry only
+            // `jump = Z` / `throw = X`; restore those secondaries so the
+            // new defaults reach existing installs (saved back out on exit).
+            const bool legacy_secondary =
+                second.empty() &&
+                ((a == ACT_JUMP && first == "Z") ||
+                 (a == ACT_THROW && first == "X"));
+            b.key2[a] = legacy_s_down
+                              ? SDL_SCANCODE_UNKNOWN
+                              : (!second.empty()
+                                     ? SDL_GetScancodeFromName(second.c_str())
+                                     : (legacy_secondary
+                                            ? Bindings{}.key2[a]
+                                            : SDL_SCANCODE_UNKNOWN));
         }
         const std::string pad_key = std::string(kBindActionKey[a]) + "_pad";
         if (!ini.has(section, pad_key)) {
@@ -2514,7 +2525,7 @@ std::vector<std::string> menu_items(const Menu& m, bool started,
                             binding_label(bindings, i));
             }
             v.push_back("STICK DEADZONE: " + std::to_string(m.deadzone) + "%");
-            v.push_back("RESET DEFAULTS");
+            v.push_back("RESET CONTROLS TO DEFAULT");
             v.push_back("BACK");
             return v;
         }

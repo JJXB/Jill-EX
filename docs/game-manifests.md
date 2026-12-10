@@ -178,8 +178,9 @@ prove so you know what to verify by hand.
 * **STICK DEADZONE** on the same screen sets the analog threshold in 5% steps
   (0..50%, default 25%) and is stored globally as `[controls] deadzone`.  It
   applies to the left stick on SDL game controllers, raw joysticks and the
-  native PS4 pad; the D-pad and keyboard are unaffected.  **RESET DEFAULTS**
-  returns it to 25% along with the keys.
+  native PS4 pad; the D-pad and keyboard are unaffected.
+  **RESET CONTROLS TO DEFAULT** returns it to 25% along with the keys
+  (arrows, Z/Left Shift jump, X/Left Alt throw).
 
 Total conversions may exceed the shipped board sizes:
 

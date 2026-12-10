@@ -8,15 +8,17 @@ system keys below are fixed.
 
 | Action | Keyboard | Gamepad |
 | --- | --- | --- |
-| Move left | Left arrow or `A` | D-pad left / left stick |
-| Move right | Right arrow or `D` | D-pad right / left stick |
-| Climb / aim up | Up arrow or `W` | D-pad up / left stick |
+| Move left | Left arrow | D-pad left / left stick |
+| Move right | Right arrow | D-pad right / left stick |
+| Climb / aim up | Up arrow | D-pad up / left stick |
 | Crouch / aim down | Down arrow | D-pad down / left stick |
-| Jump | `Z` or `Space` | A |
+| Jump | `Z` or `Left Shift` | A |
 | Throw / fire | `X` or `Left Alt` | X |
 
 Movement is held; jump and throw are edge-triggered.  Bindings are stored in
-`[controls]` and `[controls.<game id>]`.
+`[controls]` and `[controls.<game id>]`.  **OPTIONS > CONTROLS** has a
+**RESET CONTROLS TO DEFAULT** row that restores the defaults above (and the
+25% stick deadzone) for the active game.
 
 ## Front-end menus
 

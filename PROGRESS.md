@@ -1,5 +1,71 @@
 # Progress
 
+## 2026-12-10 (level-3 key persistence, Shift/Alt defaults, reset controls label)
+
+* `!` level return no longer clears the stashed board's inventory: items
+  picked up on the world map (the level-3 entry key at map (592,80), the
+  feather power-up) come back with the restored hub header, with only the
+  gem count synced to the gems carried out of the finished level.  Items
+  picked up inside the level are still discarded on return, as the
+  original `temp` board semantics require; a fresh map load with no stash
+  keeps the previous clear-to-gems behaviour.  Verified headlessly in
+  three save stages (pick up the map key -> enter level 6 -> exit via
+  `!`): the returned map save has items `[0, 1]`.
+* Left Shift is now a second default jump key and Left Alt a second
+  default throw key (`Bindings.key2` in app.cpp), alongside Z/X.  Shipped
+  inis (root, Android, PSP, Vita, Xbox) updated to `Z|Left Shift` /
+  `X|Left Alt`, and `load_bindings_ini` migrates existing
+  `jump = Z` / `throw = X` inis to the new secondaries.
+* The CONTROLS menu's existing reset row is now labelled
+  `RESET CONTROLS TO DEFAULT` (it already reset the active game's
+  bindings and the stick deadzone to 25%).
+* Full x64 release rebuilt (`build.cmd`); JN2DEM2 and JN1DEMO headless
+  tails unchanged (score 160 / 329).
+
+## 2026-12-10 (JN2DEM2 demon leaves lava pit at T135 / blade miss at T192)
+
+Issue: "by T192/R23, demon is out of sync as the throw mid-air doesn't
+connect with it as it should. demon shouldn't be leaving the lava pit as
+soon as they are" — starts leaving at ~T135.
+
+* Root cause: the `jn2dem2.mac` RNG pre-draw (198) was calibrated on
+  2026-11-27 under the 256x176 macro sim view.  Commit `9ce6cb8` restored
+  the original 232x160 view, changing when the first DEMON (obj 15,
+  304,256) becomes active and how many `rnd()` draws precede the T193
+  blade throw.  With 198 the first `rnd(36)==0` lands on the demon's 9th
+  active tick (~T53, activation ~T45); it pins against the pit's west
+  wall and a blocked-retarget velocity of (1,-2) sends it out of the pit
+  at ~T135, above the blade path at T193 (score stays 0 at T210).
+* Recalibrated by sweep (temporary `JILL_DEMO_PREDRAW` override, since
+  removed): pre-draws 12, 14 and 23 all kill the demon at T198 with score
+  events at T198/262/~360, hp=6 at T406/T420 and a clean full run
+  (score 160, hp 4, no death).  12 is the one that keeps the demon in
+  the pit longest: y=249 (moving down) at T135, y=247 through T175,
+  rising from ~T178 to meet the blade.
+* `demo_rng_pre_draw("jn2dem2.mac")` is now 12.  Verified headless:
+  T135 demon at (282,249), T175 (278,247), score=20 at T198, 40 at
+  T262, hp=6 at T406/T420, full 875-tick run ends score=160 hp=4.
+  Other demos are untouched (the offset table only names jn2dem2.mac);
+  jn2dem1/jn2dem3/jn1demo tails re-checked after the rebuild.
+
+## 2026-12-10 (JN1DEMO DEM3 frog trigger)
+
+Issue: "DEM3 desync due to change in frog behaviour or engine fixes from src?
+- T3104/R384 area, gets caught on edge of water pool when it shouldn't".
+
+* Reverted `JILLFROG`'s hop test from `btn1_held_ || btn2_held_` back to the
+  recorded `in_.btn1 || in_.btn2`, restoring JN1DEMO DEM3 at T3104/R384 past
+  the water-pool edge.  No `move_obj`, collision, camera, rendering or engine
+  timing changes were needed.
+* Removed `btn1_held_` / `btn2_held_`, which were only used by the reverted
+  frog branch.  Holding jump in a pure `JILLFROG` test still repeats `sfx=43`
+  high hops; `sfx=18` ordinary hops are not emitted while held.
+* Rebuilt.  Full JN1DEMO (`jn1demo.mac`, level 100, 4295 ticks) reaches
+  intro -> 0.dem -> intro -> 1.dem -> intro -> 2.dem -> intro with no `hp=0`.
+  A/B against pre-change output: every other shipped Jill1/Jill2/Jill3 demo is
+  identical; `end1` (735) and `end2` (219) complete with no `hp=0`.  `hp=0` /
+  respawn occurrences in other demos are unchanged from baseline.
+
 ## 2026-12-09 (modern HUD viewport / object spawning)
 
 * The modern HUD no longer covers the top tile row: the playfield now starts
