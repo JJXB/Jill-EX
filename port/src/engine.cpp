@@ -296,6 +296,7 @@ bool Engine::load_board(const std::string& name, std::string& err,
     msg_text_.clear();
     msg_ttl_ = 0;
     msg_shown_ = 0;
+    pending_msg_text_.clear();
     page_open_ = false;
     page_number_ = 0;
     page_scroll_ = 0;
@@ -606,6 +607,13 @@ void Engine::advance_dialog_timers() {
                                       caption_shown_ + static_cast<size_t>(dialogs_per_tick_));
         }
         --caption_ttl_;
+    }
+    if (caption_ttl_ <= 0 && !pending_msg_text_.empty()) {
+        msg_text_ = pending_msg_text_;
+        msg_colour_ = pending_msg_colour_;
+        msg_ttl_ = 0x50;
+        msg_shown_ = msg_text_.size();
+        pending_msg_text_.clear();
     }
     if (text_reveal_ < 0x400) {
         text_reveal_ += static_cast<size_t>(dialogs_per_tick_);
@@ -4310,8 +4318,19 @@ void Engine::put_bottom_msg(const std::string& text, int colour) {
     if (text.empty()) {
         return;
     }
+    const uint8_t c =
+        static_cast<uint8_t>((colour > 0 && colour < 16) ? colour : 7);
+    // While the level-title caption is up, queue the message instead of
+    // starting its 0x50-tick life behind the card; advance_dialog_timers
+    // activates it when the caption expires.
+    if (caption_ttl_ > 0) {
+        pending_msg_text_ = text;
+        pending_msg_colour_ = c;
+        return;
+    }
+    pending_msg_text_.clear();
     msg_text_ = text;
-    msg_colour_ = static_cast<uint8_t>((colour > 0 && colour < 16) ? colour : 7);
+    msg_colour_ = c;
     // Original timing: shown in full for 0x50 ticks (DGROUP:0xB6B4 = 0x50).
     msg_ttl_ = 0x50;
     msg_shown_ = msg_text_.size();

@@ -4960,9 +4960,10 @@ int run_sdl(const Options& opt, Engine& engine,
                                    menu.menu_frame)) {
                         game_started = true;
                         menu.screen = MenuScreen::Closed;
-                        engine.show_message_box(
-                            "Reminder",
-                            "YOU CAN PRESS F1 AT ANY TIME TO GET HELP.");
+                        // Starting an episode lands on its map board: the
+                        // F1 reminder goes in the bottom message bar (as
+                        // the original's PRESS F1 FOR HELP), not a card.
+                        engine.put_bottom_msg("PRESS F1 FOR HELP!", 4);
                     }
                 } else if (sel == count) {
                     menu.custom_sel = 0;
@@ -6212,19 +6213,37 @@ int run_sdl(const Options& opt, Engine& engine,
                         }
                         continue;
                     }
+                    // The polled pad path below drives D-pad/stick editor
+                    // navigation (with key repeat) through editor.navigate()
+                    // whenever this build has live pad state to poll: an SDL
+                    // GameController, or the PS4 native pad.  Feeding the
+                    // same press through handle_key as well stepped twice
+                    // per press, so menu rows were skipped on a 360 pad.
+                    // The PSP build has no polled D-pad, so its synthetic
+                    // controller events still drive the editor directly.
+                    bool poll_drives_dirs = false;
+#if defined(JILL_PS4)
+                    poll_drives_dirs = true;
+#elif !defined(JILL_PSP)
+                    poll_drives_dirs = controller != nullptr;
+#endif
                     LevelEditor::Key key = LevelEditor::Key::None;
                     switch (b) {
                         case SDL_CONTROLLER_BUTTON_DPAD_UP:
-                            key = LevelEditor::Key::Up;
+                            key = poll_drives_dirs ? LevelEditor::Key::None
+                                                   : LevelEditor::Key::Up;
                             break;
                         case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
-                            key = LevelEditor::Key::Down;
+                            key = poll_drives_dirs ? LevelEditor::Key::None
+                                                   : LevelEditor::Key::Down;
                             break;
                         case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
-                            key = LevelEditor::Key::Left;
+                            key = poll_drives_dirs ? LevelEditor::Key::None
+                                                   : LevelEditor::Key::Left;
                             break;
                         case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
-                            key = LevelEditor::Key::Right;
+                            key = poll_drives_dirs ? LevelEditor::Key::None
+                                                   : LevelEditor::Key::Right;
                             break;
                         case SDL_CONTROLLER_BUTTON_A:
                             key = LevelEditor::Key::Confirm;
@@ -6273,6 +6292,69 @@ int run_sdl(const Options& opt, Engine& engine,
                             break;
                         default:
                             break;
+                    }
+                    if (key != LevelEditor::Key::None &&
+                        editor.handle_key(key, engine)) {
+                        leave_editor();
+                    }
+                    if (key == LevelEditor::Key::Playtest &&
+                        editor.playtest()) {
+                        playtest_hold_at = SDL_GetTicks();
+                        playtest_hold_armed = true;
+                    }
+                } else if (ev.type == SDL_JOYBUTTONDOWN && !controller &&
+                           joystick) {
+                    // Raw-joystick fallback (a pad SDL has no GameController
+                    // mapping for): the polled path already drives D-pad/hat
+                    // and stick navigation, but buttons only arrive here.
+                    // Standard layout: 0 A, 1 B, 2 X, 3 Y, 4 LB, 5 RB,
+                    // 6 Back, 7 Start, 8 L3, 9 R3.
+                    LevelEditor::Key key = LevelEditor::Key::None;
+                    if (editor.text_input_active()) {
+                        if (ev.jbutton.button == 0) {
+                            key = LevelEditor::Key::Confirm;
+                        } else if (ev.jbutton.button == 1) {
+                            key = LevelEditor::Key::Escape;
+                        }
+                    } else {
+                        switch (ev.jbutton.button) {
+                            case 0:
+                                key = LevelEditor::Key::Confirm;
+                                break;
+                            case 1:
+                                key = SDL_JoystickGetButton(joystick, 4)
+                                          ? LevelEditor::Key::GridSize
+                                          : (editor.overlay_open()
+                                                 ? LevelEditor::Key::Escape
+                                                 : LevelEditor::Key::ObjectProps);
+                                break;
+                            case 2:
+                                key = LevelEditor::Key::Erase;
+                                break;
+                            case 3:
+                                key = LevelEditor::Key::Palette;
+                                break;
+                            case 4:
+                                key = LevelEditor::Key::ModePrev;
+                                break;
+                            case 5:
+                                key = LevelEditor::Key::ModeNext;
+                                break;
+                            case 6:
+                                key = LevelEditor::Key::Playtest;
+                                break;
+                            case 7:
+                                key = LevelEditor::Key::Menu;
+                                break;
+                            case 8:
+                                key = LevelEditor::Key::Pick;
+                                break;
+                            case 9:
+                                key = LevelEditor::Key::PaintMode;
+                                break;
+                            default:
+                                break;
+                        }
                     }
                     if (key != LevelEditor::Key::None &&
                         editor.handle_key(key, engine)) {

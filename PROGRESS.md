@@ -21,6 +21,24 @@
   bindings and the stick deadzone to 25%).
 * Full x64 release rebuilt (`build.cmd`); JN2DEM2 and JN1DEMO headless
   tails unchanged (score 160 / 329).
+* Jill Maker controller input: editor D-pad presses were fed twice - once
+  through the SDL_CONTROLLERBUTTONDOWN event path (`handle_key`) and once
+  through the polled pad path (`editor.navigate`), so menu rows skipped on
+  a 360 pad. The event path no longer forwards D-pad directions when the
+  polled path drives them (SDL GameController builds and the PS4 native
+  pad; PSP keeps its synthetic events, and text entry still uses events).
+  `navigate()` also gained the missing START INVENTORY branch, so the
+  inventory changer works from the polled path (raw joystick hat/stick),
+  and raw-joystick buttons (no GameController mapping) now reach the
+  editor via SDL_JOYBUTTONDOWN. Verified by building x64, x86, PSP, PS4,
+  Vita, Xbox and Android.
+* Starting an episode (which lands on its map board) now shows
+  `PRESS F1 FOR HELP!` in the bottom message bar instead of the titled
+  "Reminder" card. `put_bottom_msg` queues a message posted while the
+  level-title caption is up and activates it when the caption expires,
+  so its 0x50-tick life is not spent behind the card. The custom-level
+  start card is unchanged. Full x64 release rebuilt; JN2DEM2/JN1DEMO
+  tails unchanged.
 
 ## 2026-12-10 (JN2DEM2 demon leaves lava pit at T135 / blade miss at T192)
 

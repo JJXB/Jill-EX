@@ -1772,6 +1772,16 @@ void LevelEditor::navigate(int dx, int dy, Engine& engine) {
         }
         return;
     }
+    if (show_inventory_) {
+        if (dy < 0) {
+            inventory_sel_ = (inventory_sel_ + 15) % 16;
+        } else if (dy > 0) {
+            inventory_sel_ = (inventory_sel_ + 1) % 16;
+        } else if (dx != 0) {
+            adjust_inventory(inventory_sel_, dx, engine);
+        }
+        return;
+    }
     if (show_props_) {
         if (dy != 0) {
             prop_sel_ = (prop_sel_ + dy + kPropFields) % kPropFields;

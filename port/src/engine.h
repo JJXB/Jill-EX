@@ -750,6 +750,11 @@ private:
     int msg_ttl_ = 0;            // DGROUP:0xB6B4, 0x50 by default
     uint8_t msg_colour_ = 7;     // DGROUP:0xB6B2
     size_t msg_shown_ = 0;       // characters revealed so far
+    // A bottom message queued while the level-title caption is up: it
+    // activates when the caption expires, so its 0x50-tick life is not
+    // spent hidden behind the card (as the titled card itself waits).
+    std::string pending_msg_text_;
+    uint8_t pending_msg_colour_ = 7;
     bool fast_dialogs_ = false;  // enhancement (captions / text pages)
     int dialogs_per_tick_ = 1;
     std::string box_title_;      // classic titled message card
