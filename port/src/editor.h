@@ -55,7 +55,9 @@ public:
         Menu,
         Minimap,
         GridSize,
-        ResizeMode
+        ResizeMode,
+        DialogEditor,
+        AddingInfo
     };
 
     // Load board data from the already-initialised engine.  Returns false when
@@ -77,6 +79,8 @@ public:
     // unique save name under editor/<game>/.
     bool new_level(Engine& engine, std::string& err,
                    MapStyle style = MapStyle::None);
+    // Open the board dialog-string editor directly (used by Maker front end).
+    void open_dialog_editor();
     void close();
 
     bool active() const { return open_; }
@@ -129,7 +133,7 @@ public:
         return show_tiles_ || show_objects_ || show_help_ || show_info_ ||
                show_files_ || show_menu_ || show_props_ || show_presets_ ||
                show_obj_doc_ || show_inventory_ || show_game_confirm_ ||
-               text_input_active_;
+               show_dialog_editor_ || show_adding_info_ || text_input_active_;
     }
 
     // `alpha` is only used by the playtest view (board interpolation).
@@ -194,7 +198,10 @@ private:
 
     void open_object_props(Engine& engine);
     void open_object_doc();
+    void clamp_obj_doc_scroll();
     void draw_object_doc(Framebuffer& fb, Engine& engine);
+    void draw_dialog_editor(Framebuffer& fb, Engine& engine);
+    void draw_adding_info(Framebuffer& fb, Engine& engine);
     void adjust_object_field(int delta, Engine& engine);
     void activate_prop_field(Engine& engine);
     void link_trigger(Engine& engine);
@@ -322,6 +329,11 @@ private:
     bool show_props_ = false;
     bool show_obj_doc_ = false;  // per-kind properties documentation popup
     int obj_doc_scroll_ = 0;
+    bool show_dialog_editor_ = false;  // board TEXT6/TEXT8 string browser
+    int dialog_sel_ = 0;
+    int dialog_edit_obj_ = -1;         // object being edited by text prompt
+    bool show_adding_info_ = false;    // inbuilt "Adding elements" guide
+    int adding_info_scroll_ = 0;
     bool show_inventory_ = false;  // starting inventory editor
     int inventory_sel_ = 0;
     bool show_game_confirm_ = false;

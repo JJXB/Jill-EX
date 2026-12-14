@@ -2457,7 +2457,10 @@ bool Engine::on_hit(int a, int b) {
         case 44:  // KNIGHT (1a41:1bb4): hazard, immune to weapons
             if (b == 0) {
                 if (o.state == 1) {
-                    put_bottom_msg("The knight slices Jill in half", 7);
+                    const char* message = game_.id == "onesimus"
+                                              ? "Try to avoid the knights"
+                                              : "The knight slices Jill in half";
+                    put_bottom_msg(message, 7);
                     player_kill(0x10, 2);
                 }
                 return true;

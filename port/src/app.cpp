@@ -2346,6 +2346,7 @@ std::vector<std::string> menu_items(const Menu& m, bool started,
                     v.push_back("CUSTOM " + upper_ascii(c.stem.c_str()));
                 }
             }
+            v.push_back("DIALOG EDITOR");
             v.push_back("BACK");
             return v;
         }
@@ -5518,8 +5519,9 @@ int run_sdl(const Options& opt, Engine& engine,
                     custom_levels(games, menu.editor_game);
                 const int custom_first =
                     boards + 3;  // NEW LEVEL + two NEW MAP rows
-                const int back_row = custom_first +
-                                     static_cast<int>(custom.size());
+                const int dialog_row = custom_first +
+                                       static_cast<int>(custom.size());
+                const int back_row = dialog_row + 1;
                 if (sel > back_row) {
                     break;
                 }
@@ -5527,7 +5529,9 @@ int run_sdl(const Options& opt, Engine& engine,
                     menu.screen = MenuScreen::EditorSelect;
                     break;
                 }
-                const bool custom_row = sel >= custom_first;
+                const bool dialog_editor_row = sel == dialog_row;
+                const bool custom_row = sel >= custom_first &&
+                                        !dialog_editor_row;
                 const bool making_new = sel == boards;
                 const bool making_board_map = sel == boards + 1;
                 const bool making_overworld = sel == boards + 2;
@@ -5537,7 +5541,8 @@ int run_sdl(const Options& opt, Engine& engine,
                     : making_board_map ? LevelEditor::MapStyle::Board
                                        : LevelEditor::MapStyle::None;
                 std::string template_board;
-                if (making_new || making_map || custom_row) {
+                if (making_new || making_map || custom_row ||
+                    dialog_editor_row) {
                     if (boards > 0) {
                         template_board = eg->board(0);
                     }
@@ -5574,6 +5579,9 @@ int run_sdl(const Options& opt, Engine& engine,
                     editor.close();
                     menu.screen = MenuScreen::EditorBoards;
                     break;
+                }
+                if (dialog_editor_row) {
+                    editor.open_dialog_editor();
                 }
 #if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP)
                 // Pad-only consoles have no pointer; keep the board full-size.
@@ -7083,7 +7091,8 @@ int run_sdl(const Options& opt, Engine& engine,
         bool paused = splash_active || select.open || menu_open(menu) ||
                       engine.text_page_open() || ending.active ||
                       score_entry.active ||
-                      (editor.active() && !editor.playtest());
+                      (editor.active() && !editor.playtest()) ||
+                      editor.overlay_open();
 #ifdef JILL_ANDROID
         paused = paused || touch_layout_open;
 #endif

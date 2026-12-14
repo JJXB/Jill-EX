@@ -1,5 +1,66 @@
 # Progress
 
+## 2026-12-14 — Maker sync from Xargon-EX
+
+* Ported the newer Xargon Maker features into JILL MAKER: **DIALOG EDITOR**
+  (browses/ edits TEXT6 kind 20 and TEXT8 kind 21 strings, Left/Right switches
+  the popup font, Enter opens the text prompt, width is recomputed on commit,
+  edits are undoable), reachable from the Esc menu and a new **DIALOG EDITOR**
+  row on the front-end board list.
+* Added a scrollable inbuilt **ADDING INFO** guide adapted to Jill kinds
+  (dialogs, doors/keys, triggers/platforms, checkpoints/warps, scoring/items,
+  enemies, spawn and layering) with keyboard, D-pad/stick and wheel scrolling.
+* Both panels are included in `overlay_open()`, so a Maker overlay pauses the
+  game during playtest and blocks pointer painting; D-pad/wheel navigation was
+  added to both. Mouse/click guards now also cover these panels plus the
+  inventory panel.
+* The Esc menu has 26 rows (10/10/6) and now uses `menu_page_rows()` so the
+  short last page cannot index past the row table; `clamp_obj_doc_scroll()`
+  centralises the OBJECT DOC scroll clamp (still an 8-line window so the doc
+  scrolls, as requested).
+* `run_sdl()` now treats `editor.overlay_open()` as paused. This is the clean
+  version of the earlier input gating that was reverted; **needs in-game
+  verification that game start still responds to input.**
+* x64 build is clean. Other platforms not rebuilt.
+
+## 2026-12-11 (Onesimus KNIGHT message + checkpoint5 check)
+
+* Verified Onesimus `3.ONE`, `CHECKPT kind12 p13=5` `i30` at `(1424,608)`,
+  `text=#song9.ark`; player spawn `(1424,592)`. Checkpoint5 itself does not
+  contact `KNIGHT`. A 300-tick idle replay has no knight message; `hp=0`
+  instead comes from `FROG kind22` contacts (e.g. `i36`, `i37`, `i41`). No
+  checkpoint relocation or knight removal was changed.
+* `KNIGHT kind44` message requires player contact (`a=KNIGHT`, `b=0`, i.e.
+  `on_hit(KNIGHT,PLAYER)`), AABB overlap, `o.state==1`, active-list
+  participation. `state=(p11==6)`, **not** `p11==6` sampled after update.
+  `p11` cycles `0..10`; `dx=0` idle, `dx=6` lethal, `dx=10` animate;
+  `dx=6 + p11=6 + state=1` is lethal. Triggers `msg_trigger=3`,
+  `msg_trigoff=4`, `msg_trigon=5`; `SWITCH` / `BUTTON` details inspected.
+  Board3 `i22 KNIGHT p13=20 dx=6 p11=6 x=1552,y=64 w=h=32`, `i23 SWITCH
+  p13=20`, `i21`, `i24 p13=21`. `p0f`, `p1b`, `p13`, `dx`, `dy`, `x`, `y`,
+  `w`, `h`, `flags`, `ttl`, `kind`, `state`, `macro`, `render`, `macro_tick`,
+  `frame`, `macro_index`, `send_trig`, `trig_object`, `calc_scroll`, `id`,
+  `name`, `value`, `text`, `msg`, `z`, `n`, `i`, `b`, `a`, `o`, `p`, `k`,
+  `s`, `r`, `c`, `key`, `trig`, `channel`, `trigmsg`, `trigon`, `trigoff`,
+  `dx1`, `dy1`, `fire1`, `fire2`, `in_.btn1`, `in_.btn2`, `macro_held1_`,
+  `macro_held2_`, `macro_key_`, `rendered`, `render_at`, `R`, `R23`, `R25`
+  checked.
+* Printing message does not require `player_kill()` success. `player_kill(0x10,
+  2)` would subtract `16 - inv_count(10)` unless early return: `!has_player_`,
+  `invincible_`, `TINY`, `state==2/4/5`, `inv_count(10)>=16`, `damage<=0`.
+  If applied: `dir=die_normal=2`, `sound(4,0x29)`, `explode1`, `p0f=2`,
+  `state=5`, `dy=-12`. `inv_count(10)`.
+* **Source discrepancy fixed:** `KNIGHT` printed Jill1
+  `"The knight slices Jill in half"` for every game. Reconstructed `JVOL`,
+  `JVOL2`, `JVOL3` use that string; **Onesimus `JVOLO` uses `xknightmsg =
+  "Try to avoid the knights"`.** Shipped `ONESIMUS.EXE` contains
+  `"Try to avoid the knights"`, not `"The knight slices Jill in half"`.
+  `put_bottom_msg(message,7)` selects `"Try to avoid the knights"` when
+  `game_.id == "onesimus"`, else `"The knight slices Jill in half"`.
+  No trigger/kill/render/`CHECKPT`/`SWITCH` behavior changed. Synthetic
+  Onesimus contact prints `"Try to avoid the knights"`; rebuild + test passed.
+  Incidental instrumentation removed.
+
 ## 2026-12-10 (level-3 key persistence, Shift/Alt defaults, reset controls label)
 
 * `!` level return no longer clears the stashed board's inventory: items

@@ -20,13 +20,21 @@ constexpr int kTouchRows = 2;
 constexpr int kTouchButtons = kTouchCols * kTouchRows;
 constexpr int kTouchBarH = kTouchRows * 20;
 constexpr int kTouchBarY = Framebuffer::H - kTouchBarH;
-constexpr int kEditorMenuRows = 24;
+constexpr int kEditorMenuRows = 26;
 constexpr int kEditorMenuPageRows = 10;
 constexpr int kEditorMenuPages =
     (kEditorMenuRows + kEditorMenuPageRows - 1) / kEditorMenuPageRows;
+// The last page is short (26 rows -> 10/10/6).  Every draw/navigation path must
+// use this instead of kEditorMenuPageRows or it indexes past rows[].
+constexpr int menu_page_rows(int page) {
+    return std::max(0, std::min(kEditorMenuPageRows,
+                                kEditorMenuRows - page * kEditorMenuPageRows));
+}
 constexpr int kPropFields = 15;
 constexpr int kPresetRows = 2;
 constexpr int kHelpVisible = 14;
+constexpr int kAddingInfoVisible = 14;
+constexpr int kObjDocVisible = 8;  // shorter than every doc so it really scrolls
 constexpr int kInfoFields = 7;
 
 const char* inventory_name(int id) {
@@ -263,6 +271,77 @@ std::vector<std::string> object_doc_lines(int kind, const char** title) {
     return v;
 }
 
+// TEXT6/TEXT8 are the board's authored string objects.  Used by DIALOG EDITOR.
+std::vector<int> dialog_object_indices(const Board& board) {
+    std::vector<int> ids;
+    for (int i = 0; i < static_cast<int>(board.objects.size()); ++i) {
+        const BoardObject& o = board.objects[static_cast<size_t>(i)];
+        if (o.kind == 20 || o.kind == 21) {
+            ids.push_back(i);
+        }
+    }
+    return ids;
+}
+
+// Inbuilt guide to the multi-object/tile elements of a Jill board.  Kind ids
+// and field meanings come from docs/jill1-kind-handlers.md.
+std::vector<std::string> adding_info_lines() {
+    return {
+        "[DIALOG POPUPS]",
+        "TEXT6 (kind 20): 6px font; DX selects the colour.",
+        "TEXT8 (kind 21): 8px font; DX selects the colour.",
+        "Their STRING is the displayed text; P13 is life.",
+        "They count down and vanish when P13 reaches 0.",
+        "TXTMSG (34) shows a bottom tip for 8 ticks.",
+        "APPLE with TTL 0 opens a .VCL page (STATE is",
+        "the page number).",
+        "[DOORS AND KEYS]",
+        "DOOR (24): STATE 0 closed; UP/DOWN opens it.",
+        "The tile under the door decides the key: 0x0BE",
+        "is a gem door, anything else needs a key.",
+        "KEY (14) adds a key; GEM (33) adds a gem.",
+        "FALLDOOR (25) drops out when stepped on.",
+        "[TRIGGERS AND PLATFORMS]",
+        "PAD (15) sends trigger P13 to doors/bridges.",
+        "SWITCH (32): STATE 0 DOWN / 1 UP, P13 channel.",
+        "ELEV (61): UP/DOWN moves the car; P13 -1 =",
+        "no automatic descent (the car stays put).",
+        "BRIDGER (26) lays or erases tiles when triggered.",
+        "MACROTRIG (6) is a marker/block for demo macros.",
+        "[CHECKPOINTS AND WARPS]",
+        "CHECKPT (12): P13 is the level id; touching it",
+        "sets the death respawn for the rest of the run.",
+        "STATE 3 is the ending marker.",
+        "Its STRING is the warp command: * music,",
+        "# conditional load, & macro, ! end of level,",
+        "or a bare board filename to load.",
+        "[SCORE AND ITEMS]",
+        "TOKEN (28): STATE picks the item: 0 FOOF!,",
+        "1 KEY, 2 KNIFE, 3 GEM, 4 FROG, 5 BIRD,",
+        "6 SPIDER, 7 FISH, 8 SPINBLADE, 9 FEATHER,",
+        "10 SHIELD. States 4-7 morph and stay on the board.",
+        "SCORE (27): STATE is the award; DX/DY drift digits.",
+        "EPIC (49): STATE 0 hidden, 1 revealed.",
+        "APPLE (1) heals; KNIFE (2) is a throwable weapon.",
+        "[ENEMIES]",
+        "SNAKE (39): W is the body length in pixels;",
+        "each hit removes a segment, 35 points on death.",
+        "BIGANT/FLY/INCHWORM use P13 as animation frame.",
+        "FISH forms (54-57) do not play the water splash.",
+        "[PLAYER SPAWN]",
+        "Object 0 is PLAYER (0), or TINY (23) on maps.",
+        "X/Y is the spawn point; STATE 4 starts the level.",
+        "New maps can be made from the BOARD LIST screen.",
+        "[LAYERING AND EDITOR TIPS]",
+        "TEXT6/TEXT8, SWITCH and ELEV draw before objects.",
+        "SCORE popups draw above everything in the world.",
+        "B/G cycle the cursor grid 16/8/4 px;",
+        "SHIFT+G shows the grid overlay.",
+        "F1 in OBJECT PROPS opens the per-kind OBJECT DOC.",
+        "START INVENTORY edits the items the player begins with.",
+    };
+}
+
 int clamp_int(int v, int lo, int hi) {
     return v < lo ? lo : (v > hi ? hi : v);
 }
@@ -314,6 +393,7 @@ const char* const kHelpLines[] = {
     "F7 RESIZE OBJECT (SHAPELESS)   B CURSOR 4/8/16 PX",
     "ARROWS CURSOR   WASD PAN   WHEEL PAN",
     "ESC MENU: 10 ROWS/PAGE, [ ]/PAGEUP/DOWN PAGES",
+    "MENU: DIALOG EDITOR (TEXT6/8), ADDING INFO GUIDE",
     "LMB PAINT/PLACE/SELECT   RMB ERASE/DELETE",
     "SHIFT+LMB PICK   SHIFT+RMB ERASE TILE",
     "F2 SAVE  F3 SAVE AS  F4 LOAD  F9 QUICK LOAD",
@@ -420,6 +500,10 @@ bool LevelEditor::open(Engine& engine, const std::string& board_name,
     show_props_ = false;
     show_game_confirm_ = false;
     show_presets_ = false;
+    show_obj_doc_ = false;
+    show_dialog_editor_ = false;
+    show_adding_info_ = false;
+    dialog_edit_obj_ = -1;
     preset_ = Preset::None;
     preset_sel_ = 0;
     text_input_active_ = false;
@@ -567,6 +651,10 @@ void LevelEditor::close() {
     show_game_confirm_ = false;
     show_presets_ = false;
     show_inventory_ = false;
+    show_obj_doc_ = false;
+    show_dialog_editor_ = false;
+    show_adding_info_ = false;
+    dialog_edit_obj_ = -1;
     preset_ = Preset::None;
     text_input_active_ = false;
     touch_pan_ = false;
@@ -660,8 +748,10 @@ bool LevelEditor::handle_key(Key key, Engine& engine) {
     // use Enter to pick a row (files, menu, presets, props) keep Esc only.
     if (show_tiles_ || show_objects_ || show_help_ || show_info_ ||
         show_files_ || show_menu_ || show_props_ || show_presets_ ||
-        show_obj_doc_ || show_inventory_ || show_game_confirm_) {
-        const bool read_only = show_info_ || show_obj_doc_ || show_inventory_;
+        show_obj_doc_ || show_inventory_ || show_game_confirm_ ||
+        show_dialog_editor_ || show_adding_info_) {
+        const bool read_only = show_info_ || show_obj_doc_ || show_inventory_ ||
+                               show_adding_info_;
         if (key == Key::Escape || key == Key::Menu ||
             (key == Key::Confirm && read_only)) {
             show_tiles_ = false;
@@ -675,6 +765,8 @@ bool LevelEditor::handle_key(Key key, Engine& engine) {
             show_obj_doc_ = false;
             show_inventory_ = false;
             show_game_confirm_ = false;
+            show_dialog_editor_ = false;
+            show_adding_info_ = false;
             return false;
         }
     }
@@ -699,7 +791,60 @@ bool LevelEditor::handle_key(Key key, Engine& engine) {
         } else if (key == Key::PageDown) {
             obj_doc_scroll_ += 8;
         }
-        obj_doc_scroll_ = std::max(0, obj_doc_scroll_);
+        clamp_obj_doc_scroll();
+        return false;
+    }
+    if (show_dialog_editor_) {
+        const std::vector<int> ids = dialog_object_indices(board_);
+        if (ids.empty()) {
+            if (key == Key::Escape || key == Key::Confirm) {
+                show_dialog_editor_ = false;
+            }
+            return false;
+        }
+        dialog_sel_ = std::max(0, std::min(dialog_sel_,
+                                          static_cast<int>(ids.size()) - 1));
+        if (key == Key::Up) {
+            dialog_sel_ = (dialog_sel_ + static_cast<int>(ids.size()) - 1) %
+                          static_cast<int>(ids.size());
+        } else if (key == Key::Down) {
+            dialog_sel_ = (dialog_sel_ + 1) % static_cast<int>(ids.size());
+        } else if (key == Key::Left || key == Key::Right) {
+            // TEXT6 (6px) / TEXT8 (8px) pick the popup font and box style.
+            const int oi = ids[static_cast<size_t>(dialog_sel_)];
+            BoardObject& o = board_.objects[static_cast<size_t>(oi)];
+            const int kind = o.kind == 20 ? 21 : 20;
+            if (kind != o.kind) {
+                push_undo();
+                o.kind = static_cast<uint16_t>(kind);
+                o.w = static_cast<uint16_t>(o.text.size() *
+                                            (kind == 20 ? 6 : 8));
+                apply(engine);
+                set_status(kind == 20 ? "POPUP TYPE: TEXT6"
+                                      : "POPUP TYPE: TEXT8");
+            }
+        } else if (key == Key::Confirm) {
+            dialog_edit_obj_ = ids[static_cast<size_t>(dialog_sel_)];
+            start_text_prompt(
+                "EDIT DIALOG",
+                board_.objects[static_cast<size_t>(dialog_edit_obj_)].text);
+        }
+        return false;
+    }
+    if (show_adding_info_) {
+        const int count = static_cast<int>(adding_info_lines().size());
+        if (key == Key::Up) {
+            --adding_info_scroll_;
+        } else if (key == Key::Down) {
+            ++adding_info_scroll_;
+        } else if (key == Key::PageUp) {
+            adding_info_scroll_ -= kAddingInfoVisible;
+        } else if (key == Key::PageDown) {
+            adding_info_scroll_ += kAddingInfoVisible;
+        }
+        adding_info_scroll_ =
+            std::max(0, std::min(count - kAddingInfoVisible,
+                                 adding_info_scroll_));
         return false;
     }
     if (show_presets_) {
@@ -756,11 +901,11 @@ bool LevelEditor::handle_key(Key key, Engine& engine) {
         // change pages (D-pad left/right does the same in navigate()).
         const int page = menu_sel_ / kEditorMenuPageRows;
         const int base = page * kEditorMenuPageRows;
+        const int nrows = menu_page_rows(page);
         if (key == Key::Up) {
-            menu_sel_ = base + (menu_sel_ - base + kEditorMenuPageRows - 1) %
-                                   kEditorMenuPageRows;
+            menu_sel_ = base + (menu_sel_ - base + nrows - 1) % nrows;
         } else if (key == Key::Down) {
-            menu_sel_ = base + (menu_sel_ - base + 1) % kEditorMenuPageRows;
+            menu_sel_ = base + (menu_sel_ - base + 1) % nrows;
         } else if (key == Key::PageUp || key == Key::Left) {
             // D-pad left/right changes pages on gamepads (no PageUp key).
             menu_sel_ = std::max(0, page - 1) * kEditorMenuPageRows;
@@ -1074,7 +1219,8 @@ void LevelEditor::set_mouse(int x, int y, Engine& engine) {
     mouse_y_ = y;
     if (playtest_ || show_tiles_ || show_objects_ || show_help_ ||
         show_info_ || show_files_ || show_menu_ || show_props_ ||
-        show_obj_doc_ || show_presets_ || show_game_confirm_ ||
+        show_obj_doc_ || show_inventory_ || show_presets_ ||
+        show_game_confirm_ || show_dialog_editor_ || show_adding_info_ ||
         text_input_active_) {
         return;
     }
@@ -1116,6 +1262,31 @@ void LevelEditor::mouse_button(int button, bool down, int x, int y, bool shift,
             } else if (x >= 180 && x < 280 && y >= 120 && y < 134) {
                 show_game_confirm_ = false;
             }
+        }
+        return;
+    }
+    if (show_dialog_editor_ || show_adding_info_) {
+        if (!down) {
+            return;
+        }
+        if (button == 3) {
+            show_dialog_editor_ = false;
+            show_adding_info_ = false;
+            return;
+        }
+        if (show_dialog_editor_) {
+            const std::vector<int> ids = dialog_object_indices(board_);
+            const int row = (y - (8 + 22)) / 10;
+            if (!ids.empty() && y >= 8 + 22 && row >= 0 && row < 11) {
+                const int idx = (dialog_sel_ / 11) * 11 + row;
+                if (idx < static_cast<int>(ids.size())) {
+                    dialog_sel_ = idx;
+                    return;
+                }
+            }
+            show_dialog_editor_ = false;
+        } else {
+            show_adding_info_ = false;
         }
         return;
     }
@@ -1256,10 +1427,9 @@ void LevelEditor::mouse_button(int button, bool down, int x, int y, bool shift,
         }
         if (button == 1) {
             const int row = (y - (2 + 18)) / 8;
-            if (y >= 2 + 18 && row >= 0 && row < kEditorMenuPageRows) {
-                const int idx =
-                    (menu_sel_ / kEditorMenuPageRows) * kEditorMenuPageRows +
-                    row;
+            const int page = menu_sel_ / kEditorMenuPageRows;
+            if (y >= 2 + 18 && row >= 0 && row < menu_page_rows(page)) {
+                const int idx = page * kEditorMenuPageRows + row;
                 if (idx < kEditorMenuRows) {
                     menu_sel_ = idx;
                     activate_menu_row(idx, engine);
@@ -1613,12 +1783,27 @@ void LevelEditor::wheel(int dy, bool shift) {
         text_input_active_) {
         return;
     }
+    if (show_adding_info_) {
+        const int count = static_cast<int>(adding_info_lines().size());
+        adding_info_scroll_ = std::max(
+            0, std::min(count - kAddingInfoVisible, adding_info_scroll_ - dy));
+        return;
+    }
+    if (show_dialog_editor_) {
+        const std::vector<int> ids = dialog_object_indices(board_);
+        if (!ids.empty()) {
+            const int count = static_cast<int>(ids.size());
+            dialog_sel_ = ((dialog_sel_ - dy) % count + count) % count;
+        }
+        return;
+    }
     if (show_help_) {
         scroll_help(-dy);
         return;
     }
     if (show_obj_doc_) {
-        obj_doc_scroll_ = std::max(0, obj_doc_scroll_ - dy);
+        obj_doc_scroll_ -= dy;
+        clamp_obj_doc_scroll();
         return;
     }
     if (show_props_) {
@@ -1758,6 +1943,29 @@ void LevelEditor::navigate(int dx, int dy, Engine& engine) {
         }
         return;
     }
+    if (show_adding_info_) {
+        const int count = static_cast<int>(adding_info_lines().size());
+        if (dy != 0) {
+            adding_info_scroll_ += dy;
+        } else if (dx != 0) {
+            adding_info_scroll_ += dx * kAddingInfoVisible;
+        }
+        adding_info_scroll_ = std::max(
+            0, std::min(count - kAddingInfoVisible, adding_info_scroll_));
+        return;
+    }
+    if (show_dialog_editor_) {
+        const std::vector<int> ids = dialog_object_indices(board_);
+        if (!ids.empty()) {
+            const int count = static_cast<int>(ids.size());
+            if (dy != 0) {
+                dialog_sel_ = ((dialog_sel_ + dy) % count + count) % count;
+            } else if (dx != 0) {
+                dialog_sel_ = ((dialog_sel_ + dx * 10) % count + count) % count;
+            }
+        }
+        return;
+    }
     if (show_help_) {
         if (dy != 0) {
             scroll_help(dy);
@@ -1768,7 +1976,8 @@ void LevelEditor::navigate(int dx, int dy, Engine& engine) {
     }
     if (show_obj_doc_) {
         if (dy != 0) {
-            obj_doc_scroll_ = std::max(0, obj_doc_scroll_ + dy);
+            obj_doc_scroll_ += dy;
+            clamp_obj_doc_scroll();
         }
         return;
     }
@@ -1793,10 +2002,10 @@ void LevelEditor::navigate(int dx, int dy, Engine& engine) {
     if (show_menu_) {
         const int page = menu_sel_ / kEditorMenuPageRows;
         const int base = page * kEditorMenuPageRows;
+        const int nrows = menu_page_rows(page);
         if (dy != 0) {
-            menu_sel_ = base + ((menu_sel_ - base + dy) % kEditorMenuPageRows +
-                                kEditorMenuPageRows) %
-                                   kEditorMenuPageRows;
+            menu_sel_ = base +
+                        ((menu_sel_ - base + dy) % nrows + nrows) % nrows;
         } else if (dx != 0) {  // D-pad left/right changes page on gamepads
             menu_sel_ = clamp_int(page + dx, 0, kEditorMenuPages - 1) *
                         kEditorMenuPageRows;
@@ -2312,12 +2521,8 @@ void LevelEditor::draw_object_doc(Framebuffer& fb, Engine& engine) {
                   engine.profile().kind(o.kind).name);
     engine.draw_text(fb, x + 10, y + 8, 15, shortened(head, 46).c_str());
 
-    // Fewer visible lines than every doc's length, so the popup really scrolls.
-    constexpr int kVisible = 8;
-    obj_doc_scroll_ = std::max(
-        0, std::min(obj_doc_scroll_,
-                    std::max(0, static_cast<int>(lines.size()) - kVisible)));
-    for (int i = 0; i < kVisible; ++i) {
+    clamp_obj_doc_scroll();
+    for (int i = 0; i < kObjDocVisible; ++i) {
         const size_t idx = static_cast<size_t>(obj_doc_scroll_ + i);
         if (idx >= lines.size()) {
             break;
@@ -2329,6 +2534,97 @@ void LevelEditor::draw_object_doc(Framebuffer& fb, Engine& engine) {
     std::snprintf(footer, sizeof(footer), "%d/%d  UP/DN SCROLL  ESC/ENTER CLOSE",
                   obj_doc_scroll_ + 1, static_cast<int>(lines.size()));
     engine.draw_text(fb, x + 10, y + h - 10, 11, footer);
+}
+
+void LevelEditor::clamp_obj_doc_scroll() {
+    if (prop_obj_ < 0 ||
+        prop_obj_ >= static_cast<int>(board_.objects.size())) {
+        obj_doc_scroll_ = 0;
+        return;
+    }
+    const char* title = nullptr;
+    const int n = static_cast<int>(
+        object_doc_lines(board_.objects[static_cast<size_t>(prop_obj_)].kind,
+                         &title)
+            .size());
+    obj_doc_scroll_ =
+        clamp_int(obj_doc_scroll_, 0, std::max(0, n - kObjDocVisible));
+}
+
+void LevelEditor::draw_dialog_editor(Framebuffer& fb, Engine& engine) {
+    const int x = 4;
+    const int y = 8;
+    const int w = 312;
+    const int h = 170;
+    engine.draw_menu_window(fb, x, y, w, h);
+    engine.draw_text(fb, x + 8, y + 6, 15, "DIALOG EDITOR - ENTER EDITS");
+    const std::vector<int> ids = dialog_object_indices(board_);
+    if (ids.empty()) {
+        engine.draw_text(fb, x + 10, y + 30, 10,
+                         "NO TEXT6/TEXT8 OBJECTS ON THIS BOARD");
+        engine.draw_text(fb, x + 10, y + h - 10, 11, "ESC CLOSE");
+        return;
+    }
+    dialog_sel_ = std::max(0, std::min(dialog_sel_,
+                                      static_cast<int>(ids.size()) - 1));
+    constexpr int kVisible = 11;
+    const int base = (dialog_sel_ / kVisible) * kVisible;
+    for (int i = 0; i < kVisible; ++i) {
+        const int idx = base + i;
+        if (idx >= static_cast<int>(ids.size())) {
+            break;
+        }
+        const int oi = ids[static_cast<size_t>(idx)];
+        const BoardObject& o = board_.objects[static_cast<size_t>(oi)];
+        char line[64];
+        std::snprintf(line, sizeof(line), "%c %2d %s %s",
+                      idx == dialog_sel_ ? '>' : ' ', idx + 1,
+                      o.kind == 20 ? "T6" : "T8",
+                      shortened(o.text, 42).c_str());
+        engine.draw_text(fb, x + 10, y + 22 + i * 10,
+                         idx == dialog_sel_ ? 15 : 10, line);
+    }
+    char footer[96];
+    std::snprintf(footer, sizeof(footer),
+                  "%d/%d  UP/DN SELECT  L/R TYPE  ENTER EDIT",
+                  dialog_sel_ + 1, static_cast<int>(ids.size()));
+    engine.draw_text(fb, x + 10, y + h - 10, 11, footer);
+}
+
+void LevelEditor::draw_adding_info(Framebuffer& fb, Engine& engine) {
+    const int x = 4;
+    const int y = 8;
+    const int w = 312;
+    const int h = 170;
+    engine.draw_menu_window(fb, x, y, w, h);
+    engine.draw_text(fb, x + 8, y + 6, 15, "ADDING ELEMENTS - MAKER GUIDE");
+    const std::vector<std::string> lines = adding_info_lines();
+    adding_info_scroll_ = std::max(
+        0, std::min(static_cast<int>(lines.size()) - kAddingInfoVisible,
+                    adding_info_scroll_));
+    for (int i = 0; i < kAddingInfoVisible; ++i) {
+        const size_t idx = static_cast<size_t>(adding_info_scroll_ + i);
+        if (idx >= lines.size()) {
+            break;
+        }
+        const bool heading = !lines[idx].empty() && lines[idx][0] == '[';
+        engine.draw_text(fb, x + 10, y + 20 + i * 9, heading ? 12 : 10,
+                         lines[idx].c_str());
+    }
+    char footer[96];
+    std::snprintf(footer, sizeof(footer),
+                  "%d/%d  UP/DN SCROLL  ESC CLOSE", adding_info_scroll_ + 1,
+                  static_cast<int>(lines.size()));
+    engine.draw_text(fb, x + 10, y + h - 10, 11, footer);
+}
+
+void LevelEditor::open_dialog_editor() {
+    dialog_sel_ = 0;
+    show_dialog_editor_ = true;
+    show_tiles_ = show_objects_ = show_help_ = show_info_ = show_files_ =
+        show_menu_ = show_props_ = show_presets_ = show_obj_doc_ =
+            show_inventory_ = show_game_confirm_ = show_adding_info_ = false;
+    text_input_active_ = false;
 }
 
 void LevelEditor::open_presets() {
@@ -2476,13 +2772,19 @@ void LevelEditor::text_input_commit(Engine& engine) {
     if (!text_input_active_) {
         return;
     }
-    if (prop_obj_ >= 0 &&
-        prop_obj_ < static_cast<int>(board_.objects.size())) {
+    const int target = dialog_edit_obj_ >= 0 ? dialog_edit_obj_ : prop_obj_;
+    if (target >= 0 && target < static_cast<int>(board_.objects.size())) {
         push_undo();
-        board_.objects[static_cast<size_t>(prop_obj_)].text =
-            text_input_buffer_;
+        BoardObject& o = board_.objects[static_cast<size_t>(target)];
+        o.text = text_input_buffer_;
+        if (o.kind == 20 || o.kind == 21) {
+            // Board text is drawn a character at a time; keep its box width
+            // in sync with the new string.
+            o.w = static_cast<uint16_t>(o.text.size() * (o.kind == 20 ? 6 : 8));
+        }
         apply(engine);
     }
+    dialog_edit_obj_ = -1;
     text_input_active_ = false;
     keyboard_.close();
     dirty_ = true;
@@ -2490,6 +2792,7 @@ void LevelEditor::text_input_commit(Engine& engine) {
 }
 
 void LevelEditor::text_input_cancel() {
+    dialog_edit_obj_ = -1;
     text_input_active_ = false;
     keyboard_.close();
     set_status("STRING EDIT CANCELLED");
@@ -2921,6 +3224,10 @@ bool LevelEditor::load_board_path(const std::string& path, Engine& engine,
     show_presets_ = false;
     preset_ = Preset::None;
     show_game_confirm_ = false;
+    show_obj_doc_ = false;
+    show_dialog_editor_ = false;
+    show_adding_info_ = false;
+    dialog_edit_obj_ = -1;
     text_input_active_ = false;
     region_valid_ = false;
     undo_coalesce_ = 0;
@@ -3576,7 +3883,11 @@ void LevelEditor::render(Framebuffer& fb, Engine& engine, float alpha) {
     draw_board_overlays(fb, engine);
     draw_bars(fb, engine);
     draw_minimap(fb, engine);
-    if (show_obj_doc_) {
+    if (show_dialog_editor_) {
+        draw_dialog_editor(fb, engine);
+    } else if (show_adding_info_) {
+        draw_adding_info(fb, engine);
+    } else if (show_obj_doc_) {
         draw_object_doc(fb, engine);
     } else if (show_help_) {
         draw_help(fb, engine);
@@ -4163,6 +4474,15 @@ bool LevelEditor::activate_menu_row(int row, Engine& engine) {
             show_inventory_ = true;
             inventory_sel_ = 0;
             break;
+        case 23:
+            show_menu_ = false;
+            open_dialog_editor();
+            break;
+        case 24:
+            show_menu_ = false;
+            adding_info_scroll_ = 0;
+            show_adding_info_ = true;
+            break;
         default:  // EXIT TO MAIN MENU
             close();
             return true;
@@ -4186,7 +4506,8 @@ void LevelEditor::draw_editor_menu(Framebuffer& fb, Engine& engine) {
         "PLACE PRESETS...", "PLAYTEST",  "BOARD INFO",
         "HELP",          "MINIMAP",      "CURSOR PX",
         "RESIZE OBJECT", "PAD TEXT INPUT", "OBJECT DOC",
-        "SAVE MAP TO GAME DATA", "START INVENTORY", "EXIT TO MAIN MENU"};
+        "SAVE MAP TO GAME DATA", "START INVENTORY", "DIALOG EDITOR",
+        "ADDING INFO", "EXIT TO MAIN MENU"};
     char paint_row[32];
     const char* tool = paint_mode_ == PaintMode::Single
                            ? "SINGLE"
@@ -4209,11 +4530,9 @@ void LevelEditor::draw_editor_menu(Framebuffer& fb, Engine& engine) {
                   textkey::controller_only() ? "ON" : "OFF");
     const int page = menu_sel_ / kEditorMenuPageRows;
     const int base = page * kEditorMenuPageRows;
-    for (int i = 0; i < kEditorMenuPageRows; ++i) {
+    // The last page is short; iterating a full 10 rows reads past rows[].
+    for (int i = 0; i < menu_page_rows(page); ++i) {
         const int idx = base + i;
-        if (idx >= kEditorMenuRows) {
-            break;
-        }
         char line[48];
         const char* label = idx == 4    ? paint_row
                             : idx == 16 ? minimap_row
