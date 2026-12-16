@@ -300,7 +300,10 @@ void usage() {
         "  --perf-overlay show per-stage performance timings (HUD menu)\n"
         "  --no-touch     hide the Android on-screen controls (physical pad)\n"
         "  --touch        show the Android on-screen controls (default)\n"
-        "  --filter N     display filter: 0 none, 1 smooth, 2 CRT\n"
+        "  --filter N     display filter: 0 none, 1 smooth, 2 CRT,\n"
+        "                 3 CRT crisp, 4 CRT blurry\n"
+        "  --blur N       smooth/CRT blur amount 0..100 (default 35)\n"
+        "  --color-mode M 0 VGA (default), 1 EGA, 2 CGA\n"
         "  --renderer B   PS4 display backend: auto, videoout, gl or sdl\n"
 #ifdef JILL_PS4
         "  --debug        console: show the FPS/profiler overlay\n"
@@ -491,11 +494,32 @@ int main(int argc, char** argv) {
                 opt.filter = 1;
             } else if (lf == "crt") {
                 opt.filter = 2;
+            } else if (lf == "crt crisp" || lf == "crt-crisp") {
+                opt.filter = 3;
+            } else if (lf == "crt blurry" || lf == "crt-blurry") {
+                opt.filter = 4;
             } else {
                 opt.filter = std::atoi(filter.c_str());
             }
-            if (opt.filter < 0 || opt.filter > 2) {
+            if (opt.filter < 0 || opt.filter > 4) {
                 opt.filter = 0;
+            }
+        }
+        opt.blur = ini.get_int("video", "blur", opt.blur);
+        if (opt.blur < 0) opt.blur = 0;
+        if (opt.blur > 100) opt.blur = 100;
+        const std::string color = ini.get("video", "color_mode");
+        if (!color.empty()) {
+            const std::string lc = ini_lower(color);
+            if (lc == "ega") {
+                opt.color_mode = 1;
+            } else if (lc == "cga") {
+                opt.color_mode = 2;
+            } else {
+                opt.color_mode = std::atoi(color.c_str());
+            }
+            if (opt.color_mode < 0 || opt.color_mode > 2) {
+                opt.color_mode = 0;
             }
         }
         const std::string scaler = ini.get("video", "scaler");
@@ -722,11 +746,33 @@ int main(int argc, char** argv) {
                 opt.filter = 1;
             } else if (std::strcmp(v, "crt") == 0) {
                 opt.filter = 2;
+            } else if (std::strcmp(v, "crt-crisp") == 0 ||
+                       std::strcmp(v, "crisptv") == 0) {
+                opt.filter = 3;
+            } else if (std::strcmp(v, "crt-blurry") == 0 ||
+                       std::strcmp(v, "blurrycrt") == 0) {
+                opt.filter = 4;
             } else {
                 opt.filter = std::atoi(v);
             }
-            if (opt.filter < 0 || opt.filter > 2) {
+            if (opt.filter < 0 || opt.filter > 4) {
                 opt.filter = 0;
+            }
+        } else if (a == "--blur") {
+            opt.blur = std::atoi(value("--blur"));
+            if (opt.blur < 0) opt.blur = 0;
+            if (opt.blur > 100) opt.blur = 100;
+        } else if (a == "--color-mode") {
+            const char* v = value("--color-mode");
+            if (std::strcmp(v, "ega") == 0) {
+                opt.color_mode = 1;
+            } else if (std::strcmp(v, "cga") == 0) {
+                opt.color_mode = 2;
+            } else {
+                opt.color_mode = std::atoi(v);
+            }
+            if (opt.color_mode < 0 || opt.color_mode > 2) {
+                opt.color_mode = 0;
             }
         } else if (a == "--renderer") {
             opt.renderer = value("--renderer");

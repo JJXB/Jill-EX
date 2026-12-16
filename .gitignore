@@ -25,6 +25,12 @@
 /captures/
 /demo_studio.ini
 
+# Jill studio build output, settings and exported assets (game art).
+/tools/jill_studio/build/
+/tools/jill_studio/build32/
+/tools/jill_studio/out/
+/jill_studio.ini
+
 # Screenshot/render of the game with the original artwork.
 /hiscores_panel.png
 

@@ -119,6 +119,10 @@ mkdir "%DATADIR%\profiles"
 mkdir "%DATADIR%\external"
 copy /y "%PORT%\ps4\jill.ini" "%DATADIR%\jill.ini" >nul
 copy /y "%ROOT%games\*.game" "%DATADIR%\games\" >nul
+if exist "%ROOT%modgames" (
+    mkdir "%DATADIR%\modgames" 2>nul
+    copy /y "%ROOT%modgames\*.game" "%DATADIR%\modgames\" >nul
+)
 copy /y "%ROOT%profiles\*.profile" "%DATADIR%\profiles\" >nul
 copy /y "%ROOT%profiles\*.pal" "%DATADIR%\profiles\" >nul
 copy /y "%PORT%\ps4\PS4-DATA-README.txt" "%DATADIR%\README.txt" >nul

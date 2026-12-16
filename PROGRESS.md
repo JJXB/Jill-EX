@@ -1,5 +1,134 @@
 # Progress
 
+## 2026-12-16 — VIDEO menu colour-mode fix
+
+* The VIDEO menu's COLOUR row used `(color_mode + 3) % 3`, which is a no-op,
+  so EGA/CGA could not be selected from the menu. Now cycles with `+1`.
+  x64/x86 packages rebuilt.
+
+## 2026-12-16 — Video modes, CRT filters, modgames packages
+
+* All data packages now stage the root `modgames/` folder (Windows x64/x86,
+  Android, Vita, PS4, Xbox and PSP) as a separate copiable folder of optional
+  mod `.game` manifests; README notes copying them into `games/` to enable.
+* Added VGA (default), EGA and CGA colour modes. The 256-colour DAC is remapped
+  to the nearest EGA-16 / CGA-4 colour at present time via `--color-mode`,
+  `[video] color_mode` and a VIDEO menu **COLOUR** row. The engine still renders
+  in its original 8-bit mode.
+* Display filters extended to None, Smooth, CRT, **CRT Crisp** and **CRT
+  Blurry**, with a **BLUR** percentage (0–100) controlling Smooth and classic
+  CRT bloom. Exposed via `--filter`, `--blur`, `[video] filter/blur` and VIDEO
+  menu rows; CRT presets choose tight/wide scanlines and vignette.
+* Headless dumps with each colour mode and filter produced distinct images;
+  x64 build clean. Menu/gamepad verification is left to the user.
+
+## 2026-12-16 — Resource Manager fixes
+
+* Music preview: `export_music_wav` now creates the destination folder and
+  launches the port with `CreateProcessA` instead of `cmd /c`, fixing
+  "system cannot find the path specified" on nested output paths and quoted
+  relative paths. Self-test renders a 2-second WAV into a fresh nested folder.
+* Marking and playback are separate: **X** toggles the `[X]` tag, **Space** only
+  previews/plays. Mouse: left-click moves the cursor, clicking the checkbox or
+  right-click tags a row, and bottom-bar labels trigger their actions.
+* Shape previews now use `ShapeBank::frame()`, which applies each entry's
+  colour-translation table; the raw SHA parser used before showed wrong colours.
+* Grid view is interactive: arrows select individual frames, Enter exports the
+  selected frame, and clicking a grid cell selects that frame.
+
+## 2026-12-16 — Scalable studio UI
+
+* Added `tools/jill_studio/src/canvas.*`: a resizable RGBA canvas with palette
+  lookup, font/shape glyph drawing from the episode `.sha`, and scale-blitting
+  of the engine's fixed 320x200 Framebuffer. The studio now renders its Main
+  Menu and Resource Manager into that canvas instead of a fixed 320x200 buffer.
+* Window size picks a 2x..4x presentation zoom; the logical canvas grows with
+  the window while text stays about the same physical size, so bigger displays
+  show more Resource Manager rows and a larger preview. The embedded maker is
+  scaled to fill the canvas. Mouse coordinate mapping was updated for both
+  paths. The game's own UI is unchanged.
+* Self-test passes; GUI smoke test entered the Resource Manager and maximized
+  the window without crashing.
+
+## 2026-12-16 — Separate Resource Manager screen
+
+* Jill Studio now launches to a real Main Menu with JILL MAKER, RESOURCE
+  MANAGER and EXIT. The maker is entered only after the episode/board selectors;
+  F1 (or the top bar) returns to the menu. The Resource Manager is a completely
+  separate screen, not an overlay on the maker.
+* The new `tools/jill_studio/src/resources.*` screen lists TILES, SHAPES, SFX,
+  MUSIC, KINDS, BOARD OBJECTS, DMA, CONFIG and TEXT PAGES with a per-item tag
+  box, a preview pane (decoded tile/frame, shape animation and grid view, SFX
+  waveform + SDL audio playback, 3-second CMF render + playback, text pages),
+  and F2 export / F3 import on the tagged items using the existing asset I/O.
+* Added matching list/preview helpers to `assets.*` and `SDL_INIT_AUDIO`.
+* Self-test now builds and renders all nine resource categories against the
+  installed episode (320 tiles, 63 shapes, 23 SFX, 22 music, 91 kinds, 158
+  objects, 320 DMA, 20 config, 14 pages) and passes; GUI navigation smoke test
+  opened the Resource Manager without crashing.
+
+## 2026-12-16 — Studio main menu, episode/board select, load browsing
+
+* Jill Studio's flat F1 action list is now a real menu tree: **F1 / top-bar
+  click** opens the Main Menu, whose **Resource Manager** submenu holds every
+  import/export action and whose **Episode / Board...** submenu switches
+  episode/board at run time (with Save Board, Help and Exit on the main page).
+* The in-engine maker gained an **EPISODE / BOARD...** row on its Esc menu.  It
+  sets a request flag that the host consumes: the game returns to its front-end
+  episode/board selector, Jill Studio opens its own selector.  Menu grew to 27
+  rows (10/10/7 paging); request state resets on open/close.
+* The maker's **Load...** picker now browses outside `editor/<game>/`: `.. UP
+  ONE FOLDER`, a **GAME DATA** shortcut, and `[DIR]` rows.  Boards loaded
+  elsewhere keep their name but save back into the maker folder.  Save mode is
+  unchanged.  Both the game and the studio get this via the shared LevelEditor.
+* Built x64 game and studio clean; studio selftest still passes and the window
+  stays open.  Interactive menu navigation is left to the user.
+
+## 2026-12-16 — Jill Studio startup fix
+
+* Fix "opens and closes straight away": `Studio::load_games()` never applied
+  `jill.ini [paths]<game id>` (unlike the game and the demo studio), so it fell
+  back to the manifest's placeholder `data = jillt`, failed on the empty
+  repository folder and exited before creating a window.  The ini override is
+  now honoured; a `--data` argument still wins.
+* Startup failures now also show a Windows message box, so a GUI runner that
+  closes its console does not hide the reason.
+* Verified both x64 and x86 exes stay running with only `--game jill1` (using
+  the configured `D:/Emu/DOS/C/jillt`), and both release zips were rebuilt with
+  the fixed binaries.
+
+## 2026-12-16 — Jill Studio in Windows release zips
+
+* `build.cmd` (x64) and `build32.cmd` (x86) now rebuild and stage `jill_studio`
+  next to the game and demo studio, and copy its README into the zip as
+  `JILL_STUDIO_README.md`.  Both `Releases\Jill-EX-release-x64.zip` and
+  `Jill-EX-release-x86.zip` were rebuilt and verified to contain
+  `jill_studio.exe` (matching each archive's SDL2.dll) and the README.
+  README/TOOLS_DATA installation notes updated.
+
+## 2026-12-16 — Combined Jill Studio + tile name at cursor
+
+* Added `tools/jill_studio`: a separate C++/SDL2 program that links the port
+  engine core and the real in-engine `LevelEditor`, so board editing is the
+  shipped JILL MAKER rather than a reimplementation.  F1 opens an action list
+  for the import/export operations ported from `jill_extractor.py` /
+  `jill_editor.py` / `jill_import.py`: board render PNG (both ways), tile and
+  sprite-frame PNG (both ways), `.pal`/`.gpl`/`.act`/`.bin` palette exchange,
+  VCL SFX <-> WAV and text pages <-> `.txt`, portrait and font sheet both ways,
+  music WAV export via the port's `--dump-music`, and the one-click reference
+  pack.  Every write takes a timestamped `.bak` first.  `--selftest` exercises
+  the asset I/O headlessly.
+* `LevelEditor::draw_board_overlays()` now draws a label at the highlighted
+  grid cell with its co-ordinate and the `.dma` tile name, distinct from the
+  brush tile already shown in the top bar.
+* Build scripts `tools/build_jill_studio.cmd` / `build_jill_studio32.cmd` and
+  runners added; generated build/out dirs ignored.  x64 studio and the main
+  port build clean.  Headless selftest against the installed `jillt/` assets
+  passes all nine export/import checks (board render round-trip ~81% exact
+  cells because colour-only matching cannot separate tiles with identical
+  average colours).  GUI interaction and in-game tile-name display are left to
+  the user to verify.
+
 ## 2026-12-14 — Maker sync from Xargon-EX
 
 * Ported the newer Xargon Maker features into JILL MAKER: **DIALOG EDITOR**

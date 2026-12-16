@@ -34,7 +34,9 @@ struct Options {
     int high_fps = 60;          // presentation rate: 0 = 18.2 Hz, else 60..144
     bool interpolate = true;    // --no-interpolate: no high-fps smoothing
     bool fps_counter = false;   // VIDEO menu: frame-rate counter overlay
-    int filter = 0;             // --filter N: 0 none, 1 smooth, 2 CRT
+    int filter = 0;             // 0 none, 1 smooth, 2 CRT, 3 CRT crisp, 4 CRT blurry
+    int blur = 35;              // --blur N: smooth/CRT blur amount, 0..100
+    int color_mode = 0;         // --color-mode: 0 VGA, 1 EGA, 2 CGA
     std::string renderer = "auto";  // PS4 display: auto, gl or sdl
     bool debug = false;         // PS4 only: FPS/profiler overlay (--debug)
     // PS4 diagnostic: leave straight after the main loop, before any teardown.

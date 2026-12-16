@@ -85,6 +85,10 @@ public:
 
     bool active() const { return open_; }
     bool playtest() const { return playtest_; }
+    // The Esc menu's EPISODE / BOARD row asks the host to open its episode and
+    // board selector instead of the maker.  The host consumes the request.
+    bool select_requested() const { return select_request_; }
+    void clear_select_request() { select_request_ = false; }
     // Start a playtest.  `start_playtest()` uses the board's player object
     // position; `start_playtest_at_cursor()` temporarily moves the player to
     // the cursor cell (the edit itself is restored on return).
@@ -225,8 +229,11 @@ private:
     struct FileRow {
         std::string label;
         std::string name;
+        std::string path;       // absolute target (file or folder)
         bool original = false;
         bool new_file = false;
+        bool folder = false;    // enter this directory
+        bool game_data = false; // jump to the episode's data folder
     };
     void open_file_picker(FileMode mode, Engine& engine);
     void refresh_file_rows(Engine& engine);
@@ -260,6 +267,7 @@ private:
 
     bool open_ = false;
     bool playtest_ = false;
+    bool select_request_ = false;
     bool dirty_ = false;
     Board board_;
     std::string board_name_;
@@ -354,6 +362,7 @@ private:
     TextKeyboard keyboard_;
     FileMode file_mode_ = FileMode::Save;
     int file_sel_ = 0;
+    std::string file_dir_;      // folder currently shown by the file picker
     std::vector<FileRow> file_rows_;
     std::string save_name_;
     bool touch_controls_ = false;

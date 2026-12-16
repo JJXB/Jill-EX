@@ -79,12 +79,14 @@ A boatload of stuff has changed since last README update so that's coming soon.
 ## Installation
 Game files go into jilt (Base jill games) and ONESIM (Onesimus).  Every build script
 copies its distributable output into the git-root `Releases` folder.
-* PC: Get the release-x86/64 zip from `Releases`, extract to folder and put the gamedata folders in there (so JIll-EX\jillt). Make sure to rename jill.ini.example to jill.ini. The zip also contains `jill_demo_studio.exe`, the external `.mac` demo viewer/editor.
+* PC: Get the release-x86/64 zip from `Releases`, extract to folder and put the gamedata folders in there (so JIll-EX\jillt). Make sure to rename jill.ini.example to jill.ini. The zip also contains `jill_demo_studio.exe`, the external `.mac` demo viewer/editor, and `jill_studio.exe`, the combined asset import/export tool with the JILL MAKER editor (see `JILL_STUDIO_README.md`).
 * PS4: download the PKG file and data files zip from `Releases`, install PKG, put contents of data files into /data/JillEX and put Gamedata folders in there too
 * PSVita: download the vpk and the data zip from `Releases`, install vpk and put data zip contents into ux0:\data\JillEX along with gamedata folders.
 * Xbox: extract `Releases\JillEX-Xbox.zip` (contains `default.xbe`, `jill.ini`, `games\`, `profiles\`) into one folder and add your gamedata folders. Build with `build_xbox.cmd`. Runs on hardware at 480i/480p/720p - see `port\xbox\README.md`.
 * Android: Install `Releases\JillEX-android.apk`. Put Gamedata folders into /sdcard/JillEX.
 * PSP: extract `Releases\JillEX-PSP.zip` at the root of your Memory Stick (`ef0:` on PSP Go); it contains `PSP\GAME\JillEX\EBOOT.PBP` plus `JillEX\` config/data. Add your gamedata folders inside `JillEX\`. Build with `build_psp.cmd` (WSL2 + PSPSDK); see `port\psp\PSP-DATA-README.txt`.
+
+All data packages also include a `modgames\` folder of optional mod `.game` manifests. Copy the ones you want into `games\` to enable them.
 
 
 ## TODO
@@ -141,3 +143,8 @@ with, endorsed by or licensed by Epic Games.
 
 ## Building
 [See BUILDING](BUILDING.md)
+
+## Extra Credits
+
+Bart "Dosgamert" Remmers - Testing and Feedback
+Dark (PCKF Forums) - Testing and Feedback

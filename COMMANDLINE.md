@@ -43,7 +43,9 @@ run.cmd [options]
 | `--scale N` | Windowed integer scale, 1..6 (default 3) |
 | `--high-fps N` | Presentation rate: `0` (18.2 Hz), 60, 90, 120 or 144 |
 | `--no-interpolate` | Disable high-framerate sprite smoothing |
-| `--filter NAME` | `0`/none, `1`/smooth, `2`/crt |
+| `--filter NAME` | `0`/none, `1`/smooth, `2`/crt, `3`/crt-crisp, `4`/crt-blurry |
+| `--blur N` | smooth/CRT blur amount, 0..100 (default 35) |
+| `--color-mode M` | `0`/vga (default), `1`/ega, `2`/cga |
 | `--scaler M` | `0`/integer, `1`/fractional nearest, `2`/vertical bilinear, `3`/full bilinear |
 | `--fullscreen` | Exclusive fullscreen |
 | `--windowed` | Windowed (default) |

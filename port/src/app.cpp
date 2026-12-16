@@ -337,10 +337,16 @@ void scan_music_tracks(const GameDef& g, std::vector<std::string>& out) {
 // deliberately cheap: no shader pipeline, so they also work with SDL's
 // software renderer.
 
-void filter_smooth(std::vector<uint32_t>& argb, int w, int h) {
+// `blur` is a percentage (0..100): 0 leaves the image alone, 100 applies the
+// full (1,2,1) horizontal and vertical softening.
+void filter_smooth(std::vector<uint32_t>& argb, int w, int h, int blur) {
+    if (blur <= 0) {
+        return;
+    }
     static std::vector<uint32_t> tmp;
+    static std::vector<uint32_t> soft;
     tmp.resize(argb.size());
-    // Horizontal pass (1,2,1)/4.
+    soft.resize(argb.size());
     for (int y = 0; y < h; ++y) {
         const size_t row = static_cast<size_t>(y) * w;
         for (int x = 0; x < w; ++x) {
@@ -349,61 +355,85 @@ void filter_smooth(std::vector<uint32_t>& argb, int w, int h) {
             const uint32_t r = argb[row + (x + 1 < w ? x + 1 : x)];
             uint32_t out = 0xFF000000u;
             for (int s = 16; s >= 0; s -= 8) {
-                out |= ((l >> s & 0xFF) + 2 * ((c >> s) & 0xFF) +
-                        ((r >> s) & 0xFF)) / 4
-                       << s;
+                out |= (((l >> s) & 0xFF) + 2 * ((c >> s) & 0xFF) +
+                        ((r >> s) & 0xFF)) / 4 << s;
             }
             tmp[row + x] = out;
         }
     }
-    // Vertical pass, blended with the original so details stay readable.
     for (int y = 0; y < h; ++y) {
         const size_t row = static_cast<size_t>(y) * w;
         const size_t up = static_cast<size_t>(y > 0 ? y - 1 : y) * w;
         const size_t dn = static_cast<size_t>(y + 1 < h ? y + 1 : y) * w;
         for (int x = 0; x < w; ++x) {
-            const uint32_t c = tmp[row + x];
-            const uint32_t u = tmp[up + x];
-            const uint32_t d = tmp[dn + x];
-            uint32_t mixed = 0xFF000000u;
+            uint32_t out = 0xFF000000u;
             for (int s = 16; s >= 0; s -= 8) {
                 const uint32_t bv =
-                    (((u >> s) & 0xFF) + 2 * ((c >> s) & 0xFF) +
-                     ((d >> s) & 0xFF)) / 4;
-                const uint32_t ov = (argb[row + x] >> s) & 0xFF;
-                mixed |= ((bv * 3 + ov) / 4) << s;
+                    (((tmp[up + x] >> s) & 0xFF) +
+                     2 * ((tmp[row + x] >> s) & 0xFF) +
+                     ((tmp[dn + x] >> s) & 0xFF)) / 4;
+                out |= bv << s;
             }
-            argb[row + x] = mixed;
+            soft[row + x] = out;
+        }
+    }
+    const int keep = 100 - std::min(100, blur);
+    for (int y = 0; y < h; ++y) {
+        const size_t row = static_cast<size_t>(y) * w;
+        for (int x = 0; x < w; ++x) {
+            const uint32_t o = argb[row + x];
+            const uint32_t s = soft[row + x];
+            uint32_t out = 0xFF000000u;
+            for (int bit = 16; bit >= 0; bit -= 8) {
+                out |= ((((o >> bit) & 0xFF) * keep +
+                         ((s >> bit) & 0xFF) * (100 - keep)) / 100) << bit;
+            }
+            argb[row + x] = out;
         }
     }
 }
 
-void filter_crt(std::vector<uint32_t>& argb, int w, int h) {
+// mode: 2 = classic CRT, 3 = crisp (tight scanlines, little bloom),
+// 4 = blurry (wide bloom).  `blur` scales the classic CRT's horizontal bloom.
+void filter_crt(std::vector<uint32_t>& argb, int w, int h, int blur,
+                int mode) {
     static std::vector<uint32_t> src;
     src = argb;
+    const float amount = mode == 3 ? 0.12f
+                         : mode == 4 ? 0.85f
+                                     : std::max(0, std::min(100, blur)) / 100.0f;
+    const float scan_dark = mode == 3 ? 0.55f
+                            : mode == 4 ? 0.90f
+                                        : 0.72f;
+    const float vignette = mode == 3 ? 0.12f
+                           : mode == 4 ? 0.28f
+                                       : 0.22f;
+    const float floor_v = mode == 3 ? 0.78f
+                          : mode == 4 ? 0.58f
+                                      : 0.62f;
     const float cx = (w - 1) * 0.5f;
     const float cy = (h - 1) * 0.5f;
     for (int y = 0; y < h; ++y) {
         const size_t row = static_cast<size_t>(y) * w;
-        const bool scan = (y & 1) != 0;
-        const float sy = scan ? 0.72f : 1.0f;
+        const float sy = (y & 1) ? scan_dark : 1.0f;
         const float dy = (y - cy) / (h * 0.5f);
         for (int x = 0; x < w; ++x) {
             const uint32_t l = src[row + (x > 0 ? x - 1 : x)];
             const uint32_t c = src[row + x];
             const uint32_t r = src[row + (x + 1 < w ? x + 1 : x)];
             const float dx = (x - cx) / (w * 0.5f);
-            float v = 1.0f - 0.22f * (dx * dx + dy * dy);
-            if (v < 0.62f) {
-                v = 0.62f;
+            float v = 1.0f - vignette * (dx * dx + dy * dy);
+            if (v < floor_v) {
+                v = floor_v;
             }
             const float scale = sy * v;
             uint32_t out = 0xFF000000u;
             for (int s = 16; s >= 0; s -= 8) {
-                const uint32_t blur =
-                    (((l >> s) & 0xFF) + 2 * ((c >> s) & 0xFF) +
-                     ((r >> s) & 0xFF)) / 4;
-                uint32_t ch = static_cast<uint32_t>(blur * scale + 0.5f);
+                const float centre = static_cast<float>((c >> s) & 0xFF);
+                const float sides = static_cast<float>(
+                    (((l >> s) & 0xFF) + ((r >> s) & 0xFF)) * 0.5f);
+                const float mixed = centre * (1.0f - amount) + sides * amount;
+                uint32_t ch = static_cast<uint32_t>(mixed * scale + 0.5f);
                 if (ch > 255) {
                     ch = 255;
                 }
@@ -411,6 +441,46 @@ void filter_crt(std::vector<uint32_t>& argb, int w, int h) {
             }
             argb[row + x] = out;
         }
+    }
+}
+
+// Remap the 256-colour DAC to a limited display palette.  The game still runs
+// in its original 8-bit mode; only the colours presented to the user change.
+void convert_palette_mode(const uint8_t* src, uint8_t* dst, int mode) {
+    if (mode <= 0) {
+        std::memcpy(dst, src, 768);
+        return;
+    }
+    static const uint8_t ega[16][3] = {
+        {0, 0, 0},       {0, 0, 170},     {0, 170, 0},     {0, 170, 170},
+        {170, 0, 0},     {170, 0, 170},   {170, 85, 0},    {170, 170, 170},
+        {85, 85, 85},    {85, 85, 255},   {85, 255, 85},   {85, 255, 255},
+        {255, 85, 85},   {255, 85, 255},  {255, 255, 85},  {255, 255, 255},
+    };
+    static const uint8_t cga[4][3] = {
+        {0, 0, 0}, {0, 255, 255}, {255, 0, 255}, {255, 255, 255},
+    };
+    const uint8_t(*pal)[3] = mode == 1 ? ega : cga;
+    const int count = mode == 1 ? 16 : 4;
+    for (int i = 0; i < 256; ++i) {
+        const int r = src[i * 3 + 0];
+        const int g = src[i * 3 + 1];
+        const int b = src[i * 3 + 2];
+        long long best = (1LL << 62);
+        int pick = 0;
+        for (int k = 0; k < count; ++k) {
+            const long long dr = r - pal[k][0];
+            const long long dg = g - pal[k][1];
+            const long long db = b - pal[k][2];
+            const long long d = dr * dr + dg * dg + db * db;
+            if (d < best) {
+                best = d;
+                pick = k;
+            }
+        }
+        dst[i * 3 + 0] = pal[pick][0];
+        dst[i * 3 + 1] = pal[pick][1];
+        dst[i * 3 + 2] = pal[pick][2];
     }
 }
 
@@ -613,18 +683,21 @@ int run_headless(Engine& engine, const Options& opt) {
                 engine.render(fb);
             }
         }
+        uint8_t dump_palette[768];
+        convert_palette_mode(palette, dump_palette, opt.color_mode);
         std::vector<uint32_t> argb(fb.px.size());
         for (size_t i = 0; i < fb.px.size(); ++i) {
             const uint8_t c = fb.px[i];
-            const uint32_t r = palette[c * 3 + 0];
-            const uint32_t g = palette[c * 3 + 1];
-            const uint32_t b = palette[c * 3 + 2];
+            const uint32_t r = dump_palette[c * 3 + 0];
+            const uint32_t g = dump_palette[c * 3 + 1];
+            const uint32_t b = dump_palette[c * 3 + 2];
             argb[i] = 0xFF000000u | (r << 16) | (g << 8) | b;
         }
         if (opt.filter == 1) {
-            filter_smooth(argb, Framebuffer::W, Framebuffer::H);
-        } else if (opt.filter == 2) {
-            filter_crt(argb, Framebuffer::W, Framebuffer::H);
+            filter_smooth(argb, Framebuffer::W, Framebuffer::H, opt.blur);
+        } else if (opt.filter >= 2 && opt.filter <= 4) {
+            filter_crt(argb, Framebuffer::W, Framebuffer::H,
+                       opt.blur, opt.filter);
         }
         FILE* f = std::fopen(opt.dump.c_str(), "wb");
         if (!f) {
@@ -1900,7 +1973,9 @@ struct VideoSettings {
     bool fps_counter = false; // frame-rate counter overlay
     bool input_lag = false;   // interpolation/response lag overlay
     bool perf_overlay = false; // per-stage CPU timing overlay
-    int filter = 0;      // 0 none, 1 smooth (light blur), 2 CRT
+    int filter = 0;      // 0 none, 1 smooth, 2 CRT, 3 CRT crisp, 4 CRT blurry
+    int blur = 35;       // smooth/CRT blur amount, 0..100
+    int color_mode = 0;  // 0 VGA, 1 EGA, 2 CGA
     int scaler = 0;      // 0 integer, 1 fractional, 2 vertical, 3 bilinear, 4 fill
     int stereo = 0;      // 0 off, 1 row-interlaced, 2 half-width SBS
     int stereo_depth = 2;  // per-eye horizontal separation in source pixels
@@ -1924,11 +1999,21 @@ const char* filter_name(int filter) {
     switch (filter) {
         case 1: return "SMOOTH";
         case 2: return "CRT";
+        case 3: return "CRT CRISP";
+        case 4: return "CRT BLURRY";
         default: return "NONE";
     }
 }
 
-int filter_next(int filter) { return (filter + 1) % 3; }
+int filter_next(int filter) { return (filter + 1) % 5; }
+
+const char* color_mode_name(int mode) {
+    switch (mode) {
+        case 1: return "EGA";
+        case 2: return "CGA";
+        default: return "VGA";
+    }
+}
 
 const char* scaler_name(int scaler) {
     switch (scaler) {
@@ -2461,6 +2546,8 @@ std::vector<std::string> menu_items(const Menu& m, bool started,
                              ? "N/A (HIGH FRAMERATE OFF)"
                              : (video.interpolate ? "ON" : "OFF")),
                     std::string("FILTER: ") + filter_name(video.filter),
+                    std::string("BLUR: ") + std::to_string(video.blur) + "%",
+                    std::string("COLOUR: ") + color_mode_name(video.color_mode),
                     std::string("SCALER: ") + scaler_name(video.scaler),
                     std::string("FPS COUNTER: ") +
                         (video.fps_counter ? "ON" : "OFF"),
@@ -3888,6 +3975,8 @@ int run_sdl(const Options& opt, Engine& engine,
     video.input_lag = opt.input_lag;
     video.perf_overlay = opt.perf_overlay;
     video.filter = opt.filter;
+    video.blur = std::max(0, std::min(100, opt.blur));
+    video.color_mode = std::max(0, std::min(2, opt.color_mode));
     video.scaler = opt.scaler;
     video.stereo = kStereoEnabled && opt.stereo == 1 ? 1 : 0;
     video.stereo_depth = opt.stereo_depth;
@@ -4714,10 +4803,10 @@ int run_sdl(const Options& opt, Engine& engine,
                 i = (i + kHighFpsCount + delta) % kHighFpsCount;
                 video.high_fps = kHighFps[i];
                 return;  // presentation rate only; no window change
-            } else if (sel == 6) {
+            } else if (sel == 8) {
                 video.scaler = (video.scaler + 5 + delta) % 5;
             } else {
-                return;  // FILTERS is a placeholder
+                return;  // other rows handled by menu_nav
             }
             apply_video();
         };
@@ -5266,7 +5355,7 @@ int run_sdl(const Options& opt, Engine& engine,
                 break;
             }
             case MenuScreen::Video:
-                if (nav == 5 && sel == 8) {
+                if (nav == 5 && sel == 10) {
                     menu.screen = MenuScreen::Options;
                 } else if (sel == 4) {
                     if (nav == 5 || nav == 3 || nav == 4) {
@@ -5276,7 +5365,16 @@ int run_sdl(const Options& opt, Engine& engine,
                     if (nav == 5 || nav == 3 || nav == 4) {
                         video.filter = filter_next(video.filter);
                     }
+                } else if (sel == 6) {
+                    if (nav == 3 || nav == 4 || nav == 5) {
+                        video.blur = std::max(0, std::min(100,
+                            video.blur + (nav == 3 ? -10 : 10)));
+                    }
                 } else if (sel == 7) {
+                    if (nav == 5 || nav == 3 || nav == 4) {
+                        video.color_mode = (video.color_mode + 1) % 3;
+                    }
+                } else if (sel == 9) {
                     if (nav == 5 || nav == 3 || nav == 4) {
                         video.fps_counter = !video.fps_counter;
                     }
@@ -6888,6 +6986,19 @@ int run_sdl(const Options& opt, Engine& engine,
             }
         }
 
+        // The maker's EPISODE / BOARD row asks to reopen the front-end
+        // selector.  Do it here, after all events, so keyboard and pointer
+        // activations both land on the same screen.
+        if (editor.select_requested()) {
+            editor.clear_select_request();
+            editor.close();
+            leave_editor();
+            const int current = game_index_for_id(games, engine.game().id);
+            menu.editor_sel = current < 0 ? 0 : current;
+            menu.editor_game = -1;
+            menu.screen = MenuScreen::EditorSelect;
+        }
+
 #ifdef JILL_ANDROID
         if (g_touch_enabled) {
             if (touch_release_pending) {
@@ -7433,6 +7544,11 @@ int run_sdl(const Options& opt, Engine& engine,
         } else if (splash_active && splash_image.palette_ready) {
             out_pal = splash_image.palette;
         }
+        uint8_t mode_palette[768];
+        if (video.color_mode != 0) {
+            convert_palette_mode(out_pal, mode_palette, video.color_mode);
+            out_pal = mode_palette;
+        }
 #if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
     defined(JILL_VITA)
         const uint64_t perf_present_start = SDL_GetPerformanceCounter();
@@ -7447,9 +7563,10 @@ int run_sdl(const Options& opt, Engine& engine,
 #else
         expand_palette(out_pal, fb.px, argb, screen->native_frame_order_bgr());
         if (video.filter == 1) {
-            filter_smooth(argb, Framebuffer::W, Framebuffer::H);
-        } else if (video.filter == 2) {
-            filter_crt(argb, Framebuffer::W, Framebuffer::H);
+            filter_smooth(argb, Framebuffer::W, Framebuffer::H, video.blur);
+        } else if (video.filter >= 2 && video.filter <= 4) {
+            filter_crt(argb, Framebuffer::W, Framebuffer::H,
+                       video.blur, video.filter);
         }
 #endif
 #if defined(JILL_ANDROID)
@@ -7677,6 +7794,8 @@ int run_sdl(const Options& opt, Engine& engine,
         ini.set_bool("video", "input_lag", video.input_lag);
         ini.set_bool("video", "perf_overlay", video.perf_overlay);
         ini.set_int("video", "filter", video.filter);
+        ini.set_int("video", "blur", video.blur);
+        ini.set("video", "color_mode", color_mode_name(video.color_mode));
         ini.set_int("video", "scaler", video.scaler);
         ini.set_bool("audio", "music", menu.music_on);
         ini.set_int("audio", "volume", menu.music_volume);

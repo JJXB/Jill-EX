@@ -36,3 +36,9 @@
 
 &#x20; zips. See `docs/demo-studio.md`.
 
+\* `jill_studio.exe` combined asset import/export tool with the embedded JILL
+
+&#x20; MAKER editor, built from `tools/jill_studio` for x64 and Win32 and included
+
+&#x20; in both Windows release zips. See `tools/jill_studio/README.md`.
+

@@ -47,10 +47,14 @@ echo "[data] building JillEX-PSP.zip"
 BUNDLE="$OUT/JillEX-PSP"
 rm -rf "$BUNDLE"
 mkdir -p "$BUNDLE/PSP/GAME/JillEX"
-mkdir -p "$BUNDLE/JillEX/games" "$BUNDLE/JillEX/profiles" "$BUNDLE/JillEX/external"
+mkdir -p "$BUNDLE/JillEX/games" "$BUNDLE/JillEX/profiles" "$BUNDLE/JillEX/external" "$BUNDLE/JillEX/modgames"
 cp "$OUT/EBOOT.PBP" "$BUNDLE/PSP/GAME/JillEX/EBOOT.PBP"
 cp "$PORT/jill.ini" "$BUNDLE/JillEX/jill.ini"
 cp "$ROOT"/games/*.game "$BUNDLE/JillEX/games/"
+# Optional mod manifests ship in a separate, copiable folder.
+if [ -d "$ROOT/modgames" ]; then
+    cp "$ROOT"/modgames/*.game "$BUNDLE/JillEX/modgames/" 2>/dev/null || true
+fi
 cp "$ROOT"/profiles/*.profile "$BUNDLE/JillEX/profiles/"
 cp "$ROOT"/profiles/*.pal "$BUNDLE/JillEX/profiles/"
 cp "$PORT/PSP-DATA-README.txt" "$BUNDLE/JillEX/README.txt"

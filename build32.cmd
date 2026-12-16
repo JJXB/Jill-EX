@@ -64,9 +64,9 @@ echo Built %OUT%\jill.exe
 rem --- release package (x86) -------------------------------------------------
 rem Merged from make_release_32.cmd: every successful build leaves a
 rem distributable archive in Releases\.  Included: jill.exe, the Win32 demo
-rem studio, SDL2.dll, the extractor/importer tools, profiles/, games/*.game,
-rem external/ and the user documentation.  Excluded: all original game data
-rem (jillt/, ONESIM/ and extracted assets).
+rem studio and asset studio, SDL2.dll, the extractor/importer tools, profiles/,
+rem games/*.game, external/ and the user documentation.  Excluded: all original
+rem game data (jillt/, ONESIM/ and extracted assets).
 set "STAGE=%ROOT%build32\Release32\Jill-EX"
 set "RELEASES=%ROOT%Releases"
 set "ZIP=%RELEASES%\Jill-EX-release-x86.zip"
@@ -90,6 +90,12 @@ call "%ROOT%tools\build_demo_studio32.cmd"
 if errorlevel 1 goto :fail
 copy /y "%ROOT%tools\demo_studio\build32\jill_demo_studio.exe" "%STAGE%\" >nul || goto :fail
 
+rem --- combined asset studio -------------------------------------------------
+rem Rebuild (incremental) so the bundled studio matches port/src/editor.cpp.
+call "%ROOT%tools\build_jill_studio32.cmd"
+if errorlevel 1 goto :fail
+copy /y "%ROOT%tools\jill_studio\build32\jill_studio.exe" "%STAGE%\" >nul || goto :fail
+
 rem --- extractor / importer tools --------------------------------------------
 for %%F in (jill_extractor.py jill_import.py jill_editor.py extract_all.py
             requirements.txt) do (
@@ -102,6 +108,11 @@ robocopy "%ROOT%profiles" "%STAGE%\profiles" /E /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto :fail
 robocopy "%ROOT%games" "%STAGE%\games" /E /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto :fail
+rem Optional mod manifests are shipped in a separate, copiable folder.
+if exist "%ROOT%modgames" (
+    robocopy "%ROOT%modgames" "%STAGE%\modgames" /E /NFL /NDL /NJH /NJS /NP >nul
+    if errorlevel 8 goto :fail
+)
 robocopy "%ROOT%external" "%STAGE%\external" /E /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto :fail
 
@@ -119,6 +130,7 @@ for %%F in (README.md ENGINE.md MODS.md EXTASSETS.md EXTRACTOR_README.md
 )
 if exist "%ROOT%docs\hud-layout-tool.md" copy /y "%ROOT%docs\hud-layout-tool.md" "%STAGE%\" >nul
 if exist "%ROOT%docs\demo-studio.md" copy /y "%ROOT%docs\demo-studio.md" "%STAGE%\" >nul
+if exist "%ROOT%tools\jill_studio\README.md" copy /y "%ROOT%tools\jill_studio\README.md" "%STAGE%\JILL_STUDIO_README.md" >nul
 
 rem --- zip -------------------------------------------------------------------
 if exist "%ZIP%" del /q "%ZIP%"

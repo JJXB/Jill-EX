@@ -8,6 +8,8 @@ JILLEDITOR - "jill_editor.py" (Python/Tk + Pillow; GUI editor for .sha sprites, 
 
 DEMOSTUDIO - "tools\\demo_studio" (C++/SDL2; external .mac playback viewer/editor that links the port/src engine core; x64 build tools\build_demo_studio.cmd + tools\run_demo_studio.cmd, Win32 build tools\build_demo_studio32.cmd + tools\run_demo_studio32.cmd, capture with tools\capture_demo_studio.cmd; the matching jill_demo_studio.exe is included in the x64/x86 release zips; see docs\demo-studio.md)
 
+JILLSTUDIO - "tools\\jill_studio" (C++/SDL2; combined asset import/export tool that links the port/src engine core and embeds the real JILL MAKER LevelEditor; x64 build tools\build_jill_studio.cmd + tools\run_jill_studio.cmd, Win32 build tools\build_jill_studio32.cmd + tools\run_jill_studio32.cmd, `--selftest` for headless I/O checks; see tools\jill_studio\README.md)
+
 FFMPEG - "C:\\Apps\\ffmpeg-master-latest-win64-gpl-shared\\bin"
 
 VCPKG - "C:\\vcpkg"

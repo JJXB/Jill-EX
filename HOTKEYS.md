@@ -210,6 +210,11 @@ for painting.
 | `Space`, `Enter` or pad `A` | Paint / place / select at the cursor |
 | `Backspace`, `Delete` or pad `X` | Erase tile / delete object |
 | `P` or pad `L3` | Pick the brush at the cursor |
+
+A small label next to the highlighted cell always shows its grid co-ordinate
+and the **tile name from `jill.dma`** (for example `42,17  0BE GEM DOOR`), so
+the tile under the cursor can be identified without opening the palette.  The
+top bar separately shows the current brush tile.
 | Pad `LB` / `RB` | Previous / next mode (tile, object, select, region) |
 | Pad `Y` | Palette for the current mode |
 | Pad `R3` | Cycle the tile paint tool (single / line / rect / flood) |
@@ -227,12 +232,13 @@ for painting.
 | `I` | Board info (level id, health, item count, score, flash, score copy) |
 | `F2` | Quick-save to the current edit target |
 | `F3` | Save As picker (existing edits or a new file) |
-| `F4` | Load picker (original board or any saved edit) |
+| `F4` | Load picker (original board, any saved edit, or browse `..` / `[DIR]` / **GAME DATA** outside `editor/<game>/`) |
 | `F9` | Quick-load the current edit target |
 | `F5` | Playtest: tap starts Jill at the cursor cell, hold (~0.6 s) restarts from the board's spawn; `F5`, `Esc` or pad `Back`/`B` returns |
 | `H` or `F1` | Scrollable control reference (keyboard / controller / touch) |
 | `Esc` | Close the overlay; otherwise open the editor menu |
 | Editor menu: `PAD TEXT` | Use the on-screen D-pad keyboard for object strings (PC; consoles always use it); stored as `[editor] pad_text` |
+| Editor menu: `EPISODE / BOARD...` | Return to the episode/board selector to switch what the maker is editing (in Jill Studio this opens its own episode/board menu) |
 
 Select mode: pressing the action button again while the cursor is still over the
 highlighted object lets go of it (toggle).  Panning the board (right stick,
@@ -461,3 +467,37 @@ relevant widget has focus [verified].
 
 The importer and batch extractor are command-line only; see `COMMANDLINE.md`
 and `IMPORT_README.md`.
+
+## Jill Studio
+
+Starts at a Main Menu: **JILL MAKER**, **RESOURCE MANAGER**, **EXIT**.
+Up/Down and Enter select. F1 (or the top bar) returns to the Main Menu from
+the maker. The maker's controls are the JILL MAKER table above.
+
+| Resource Manager key | Action |
+| --- | --- |
+| Left / Right | Switch resource category (tiles, shapes, SFX, music, kinds, objects, DMA, config, pages) |
+| Up / Down, PageUp / PageDown | Move through the resource list |
+| X | Tag/untag the item (marking) |
+| Space | Preview/play the item only; for shapes advance the animation, for SFX/music play it |
+| A / D | Tag all / clear tags |
+| G | Toggle the shape grid view; arrows then select individual frames, Enter exports the selected frame |
+| F5 | Rebuild the current resource list |
+| F2 | Export tagged items (or the current one) to the path entered |
+| F3 | Import tagged tiles/sprite frames/SFX/pages from the path entered |
+| Enter | Export the current item |
+
+Mouse in the Resource Manager: left-click a list row to move the cursor, click
+its checkbox or right-click the row to tag it; clicking a shape-grid cell
+selects that frame.
+
+See `tools/jill_studio/README.md`.
+
+## Video options
+
+OPTIONS > VIDEO now has **FILTER** (None, Smooth, CRT, **CRT Crisp**, **CRT
+Blurry**), **BLUR** (0–100%, in 10% steps; applies to Smooth and classic CRT),
+and **COLOUR** (VGA, EGA, CGA). EGA/CGA remap the 256-colour palette at present
+time; the game itself still renders in its original 8-bit mode. VGA is the
+default. The same values can be set in `jill.ini [video]` (`filter`, `blur`,
+`color_mode`) or with `--filter`, `--blur` and `--color-mode`.

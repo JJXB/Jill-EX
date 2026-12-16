@@ -20,7 +20,7 @@ constexpr int kTouchRows = 2;
 constexpr int kTouchButtons = kTouchCols * kTouchRows;
 constexpr int kTouchBarH = kTouchRows * 20;
 constexpr int kTouchBarY = Framebuffer::H - kTouchBarH;
-constexpr int kEditorMenuRows = 26;
+constexpr int kEditorMenuRows = 27;
 constexpr int kEditorMenuPageRows = 10;
 constexpr int kEditorMenuPages =
     (kEditorMenuRows + kEditorMenuPageRows - 1) / kEditorMenuPageRows;
@@ -444,6 +444,7 @@ bool ends_with_ci(const std::string& text, const std::string& suffix) {
 
 bool LevelEditor::open(Engine& engine, const std::string& board_name,
                        std::string& err) {
+    select_request_ = false;
     board_ = engine.board();
     if (board_.objects.empty()) {
         err = "board has no objects";
@@ -636,6 +637,7 @@ bool LevelEditor::new_level(Engine& engine, std::string& err,
 void LevelEditor::close() {
     open_ = false;
     playtest_ = false;
+    select_request_ = false;
     left_down_ = false;
     right_down_ = false;
     dragging_ = false;
@@ -3262,26 +3264,58 @@ int LevelEditor::file_list_start() const {
 
 void LevelEditor::refresh_file_rows(Engine& engine) {
     file_rows_.clear();
-    if (file_mode_ == FileMode::Load) {
+    const bool loading = file_mode_ == FileMode::Load;
+    if (file_dir_.empty()) {
+        file_dir_ = editor_dir();
+    }
+    const jill_fs::path dir_path(file_dir_);
+
+    if (loading) {
         FileRow original;
         original.label = "ORIGINAL " + board_name_;
         original.name = board_name_;
+        original.path = original_path(engine);
         original.original = true;
         file_rows_.push_back(original);
+
+        // Load browses freely: one level up and a shortcut to the episode's
+        // installed data folder, in addition to the maker's own saves.
+        const jill_fs::path parent = dir_path.parent_path();
+        if (!parent.empty() && parent != dir_path) {
+            FileRow row;
+            row.label = ".. UP ONE FOLDER";
+            row.name = "..";
+            row.path = parent.string();
+            row.folder = true;
+            file_rows_.push_back(row);
+        }
+        const std::string data_dir = engine.game().data_dir;
+        if (!data_dir.empty() && data_dir != file_dir_) {
+            FileRow row;
+            row.label = "GAME DATA " +
+                        jill_fs::path(data_dir).filename().string();
+            row.name = "game_data";
+            row.path = data_dir;
+            row.folder = true;
+            row.game_data = true;
+            file_rows_.push_back(row);
+        }
     }
 
+    std::vector<std::string> dirs;
     std::vector<std::string> names;
-    const std::string dir = editor_dir();
     std::error_code dir_ec;
-    if (!dir.empty() &&
-        jill_fs::is_directory(jill_fs::path(dir), dir_ec)) {
+    if (jill_fs::is_directory(dir_path, dir_ec)) {
         std::error_code ec;
-        for (const auto& entry :
-             jill_fs::directory_iterator(jill_fs::path(dir), ec)) {
+        for (const auto& entry : jill_fs::directory_iterator(dir_path, ec)) {
             if (ec) {
                 break;
             }
             std::error_code fec;
+            if (loading && entry.is_directory(fec)) {
+                dirs.push_back(entry.path().filename().string());
+                continue;
+            }
             if (!entry.is_regular_file(fec)) {
                 continue;
             }
@@ -3293,11 +3327,21 @@ void LevelEditor::refresh_file_rows(Engine& engine) {
             names.push_back(name);
         }
         if (ec) {
-            std::fprintf(stderr, "editor: cannot list %s\n", dir.c_str());
+            std::fprintf(stderr, "editor: cannot list %s\n",
+                         file_dir_.c_str());
         }
     }
+    std::sort(dirs.begin(), dirs.end());
     std::sort(names.begin(), names.end());
-    if (file_mode_ == FileMode::Save && !save_name_.empty()) {
+    for (const std::string& d : dirs) {
+        FileRow row;
+        row.label = "[DIR] " + d;
+        row.name = d;
+        row.path = (dir_path / jill_fs::path(d)).string();
+        row.folder = true;
+        file_rows_.push_back(row);
+    }
+    if (!loading && !save_name_.empty()) {
         bool found = false;
         for (const std::string& name : names) {
             if (name == save_name_) {
@@ -3316,22 +3360,24 @@ void LevelEditor::refresh_file_rows(Engine& engine) {
         FileRow row;
         row.label = name;
         row.name = name;
+        row.path = (dir_path / jill_fs::path(name)).string();
         file_rows_.push_back(row);
     }
-    if (file_mode_ == FileMode::Save) {
+    if (!loading) {
         const std::string new_name = unique_level_name(engine);
         FileRow row;
         row.label = "NEW FILE " + new_name;
         row.name = new_name;
+        row.path = editor_path(new_name);
         row.new_file = true;
         file_rows_.push_back(row);
     }
 
     file_sel_ = 0;
     for (int i = 0; i < static_cast<int>(file_rows_.size()); ++i) {
-        if (!file_rows_[static_cast<size_t>(i)].new_file &&
-            !file_rows_[static_cast<size_t>(i)].original &&
-            file_rows_[static_cast<size_t>(i)].name == save_name_) {
+        const FileRow& row = file_rows_[static_cast<size_t>(i)];
+        if (!row.new_file && !row.original && !row.folder &&
+            row.name == save_name_) {
             file_sel_ = i;
             break;
         }
@@ -3340,6 +3386,7 @@ void LevelEditor::refresh_file_rows(Engine& engine) {
 
 void LevelEditor::open_file_picker(FileMode mode, Engine& engine) {
     file_mode_ = mode;
+    file_dir_ = editor_dir();  // browsing outside is offered only on Load
     show_files_ = true;
     show_tiles_ = false;
     show_objects_ = false;
@@ -3357,6 +3404,14 @@ void LevelEditor::choose_file(Engine& engine) {
         return;
     }
     const FileRow row = file_rows_[static_cast<size_t>(file_sel_)];
+    if (row.folder) {
+        file_dir_ = row.path;
+        refresh_file_rows(engine);
+        set_status(row.game_data ? "GAME DATA FOLDER"
+                                 : "FOLDER " +
+                                       jill_fs::path(file_dir_).filename().string());
+        return;
+    }
     if (file_mode_ == FileMode::Save) {
         save_name_ = row.name;
         if (save(engine)) {
@@ -3367,13 +3422,15 @@ void LevelEditor::choose_file(Engine& engine) {
         return;
     }
     const std::string path =
-        row.original ? original_path(engine) : editor_path(row.name);
+        row.path.empty() ? original_path(engine) : row.path;
     std::string err;
     if (!load_board_path(path, engine, err)) {
         std::fprintf(stderr, "editor: %s\n", err.c_str());
         set_status(row.original ? "LOAD ORIGINAL FAILED" : "LOAD FAILED");
         return;
     }
+    // A board loaded from outside editor/<game>/ keeps its name but is saved
+    // back into the maker folder, so the shipped/original file is never edited.
     save_name_ = row.original ? board_name_ : row.name;
     show_files_ = false;
     set_status(row.original ? "LOADED ORIGINAL BOARD"
@@ -3389,7 +3446,7 @@ void LevelEditor::draw_file_picker(Framebuffer& fb, Engine& engine) {
     const char* title =
         file_mode_ == FileMode::Save ? "SAVE LEVEL AS" : "LOAD LEVEL";
     engine.draw_text(fb, x + 8, y + 8, 15, title);
-    const std::string folder = "editor/" + game_id_ + "/";
+    const std::string folder = shortened(file_dir_, 49);
     engine.draw_text(fb, x + 8, y + 17, 10, folder.c_str());
 
     const int start = file_list_start();
@@ -3400,7 +3457,8 @@ void LevelEditor::draw_file_picker(Framebuffer& fb, Engine& engine) {
         const FileRow& row = file_rows_[static_cast<size_t>(i)];
         const int ry = y + 28 + (i - start) * line_h;
         std::string line = row.label;
-        if (!row.new_file && !row.original && row.name == save_name_) {
+        if (!row.new_file && !row.original && !row.folder &&
+            row.name == save_name_) {
             line += " *";
         }
         char text[64];
@@ -3410,7 +3468,9 @@ void LevelEditor::draw_file_picker(Framebuffer& fb, Engine& engine) {
                          shortened(text, 47).c_str());
     }
     engine.draw_text(fb, x + 8, y + h - 9, 10,
-                     "UP/DOWN SELECT  ENTER CHOOSE  ESC BACK");
+                     file_mode_ == FileMode::Load
+                         ? "UP/DOWN SELECT  ENTER OPEN DIR/LOAD  ESC BACK"
+                         : "UP/DOWN SELECT  ENTER SAVE  ESC BACK");
 }
 
 int LevelEditor::tile_at(int col, int row) const {
@@ -4127,6 +4187,29 @@ void LevelEditor::draw_board_overlays(Framebuffer& fb, Engine& engine) {
                 k.height > 0 ? k.height : 16, 13);
     }
     outline(fb, sx, sy, cursor_size_ + 1, cursor_size_ + 1, 15);
+
+    // Name the tile under the highlighted grid cell.  The top bar already shows
+    // the *brush* tile; this label reports the cell the cursor is actually on,
+    // using the .dma tile table loaded into the engine.  Drawn as a tooltip next
+    // to the highlight so it stays tied to the co-ordinate as the cursor moves.
+    {
+        const int hover_tile = tile_at(cursor_col_, cursor_row_);
+        const TileInfo& hover_info = engine.tile(hover_tile);
+        char label[96];
+        std::snprintf(label, sizeof(label), "%d,%d  %03X %s", cursor_col_,
+                      cursor_row_, hover_tile, hover_info.name.c_str());
+        const int text_w = std::min(
+            static_cast<int>(std::strlen(label)) * 6, Framebuffer::W - 2);
+        int lx = sx + cursor_size_ + 3;
+        int ly = sy + cursor_size_ + 3;
+        if (lx + text_w + 2 > Framebuffer::W) {
+            lx = sx - text_w - 3;
+        }
+        lx = clamp_int(lx, 1, std::max(1, Framebuffer::W - text_w - 1));
+        ly = clamp_int(ly, kTopBar + 1, bottom_bar() - 10);
+        fb.fill_rect(lx - 1, ly - 1, text_w + 2, 10, 0);
+        engine.draw_text(fb, lx, ly, 15, label);
+    }
 }
 
 uint8_t LevelEditor::minimap_tile_colour(Engine& engine, int tile_id) {
@@ -4483,6 +4566,12 @@ bool LevelEditor::activate_menu_row(int row, Engine& engine) {
             adding_info_scroll_ = 0;
             show_adding_info_ = true;
             break;
+        case 25:
+            // Ask the host (game front end or Jill Studio) to show its
+            // episode / board selector; that code owns episode switching.
+            show_menu_ = false;
+            select_request_ = true;
+            break;
         default:  // EXIT TO MAIN MENU
             close();
             return true;
@@ -4507,7 +4596,7 @@ void LevelEditor::draw_editor_menu(Framebuffer& fb, Engine& engine) {
         "HELP",          "MINIMAP",      "CURSOR PX",
         "RESIZE OBJECT", "PAD TEXT INPUT", "OBJECT DOC",
         "SAVE MAP TO GAME DATA", "START INVENTORY", "DIALOG EDITOR",
-        "ADDING INFO", "EXIT TO MAIN MENU"};
+        "ADDING INFO", "EPISODE / BOARD...", "EXIT TO MAIN MENU"};
     char paint_row[32];
     const char* tool = paint_mode_ == PaintMode::Single
                            ? "SINGLE"

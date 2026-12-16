@@ -137,6 +137,19 @@ the same `SDL2.dll`, `games/`, `profiles/` and `jill.ini` as the game.  See
 `docs\demo-studio.md`.  (`make_release.cmd` / `make_release_32.cmd` remain as
 thin wrappers that just run the matching build script.)
 
+### Combined asset studio
+
+The import/export tool that embeds JILL MAKER is built the same way:
+
+```
+cmd /c tools\build_jill_studio.cmd     REM x64  -> tools\jill_studio\build\jill_studio.exe
+cmd /c tools\build_jill_studio32.cmd   REM Win32 -> tools\jill_studio\build32\jill_studio.exe
+```
+
+`build.cmd` / `build32.cmd` rebuild it and stage `jill_studio.exe` plus
+`JILL_STUDIO_README.md` in both Windows release zips.  `--selftest` runs its
+asset I/O checks without opening a window.  See `tools\jill_studio\README.md`.
+
 ### PS4 build (OpenOrbis)
 
 The PS4 target is a separate script and does not touch `port\build` or

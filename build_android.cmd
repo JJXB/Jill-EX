@@ -73,6 +73,10 @@ mkdir "%ASSETS%\profiles"
 copy /y "%ANDROID%\jill.ini" "%ASSETS%\jill.ini" >nul
 copy /y "%ANDROID%\ANDROID-DATA-README.txt" "%ASSETS%\README.txt" >nul
 copy /y "%ROOT%games\*.game" "%ASSETS%\games\" >nul
+if exist "%ROOT%modgames" (
+    mkdir "%ASSETS%\modgames" 2>nul
+    copy /y "%ROOT%modgames\*.game" "%ASSETS%\modgames\" >nul
+)
 copy /y "%ROOT%profiles\*.profile" "%ASSETS%\profiles\" >nul
 copy /y "%ROOT%profiles\*.pal" "%ASSETS%\profiles\" >nul
 if exist "%ROOT%DISCLAIMER.txt" copy /y "%ROOT%DISCLAIMER.txt" "%ASSETS%\" >nul
