@@ -51,6 +51,9 @@ public:
     // through the GPU apply the same fit, so mouse/touch mapping stays right.
     virtual void set_scale_mode(int mode) { (void)mode; }
 
+    // Pixel aspect for fitting: 1.0 = square, 1.2 = DOS 320x200 shown at 4:3.
+    virtual void set_pixel_aspect(float aspect) { (void)aspect; }
+
     virtual void set_title(const char* title) = 0;
     virtual void shutdown() = 0;
 

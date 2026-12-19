@@ -6,6 +6,7 @@
 #include <cstring>
 #include <vector>
 
+#include "framebuffer.h"
 #include "platform_paths.h"
 #include "scaler.h"
 
@@ -25,6 +26,23 @@
 #endif
 
 namespace {
+
+// Build stamp for the window title.  __DATE__/__TIME__ are refreshed whenever
+// this translation unit is compiled, so the titlebar always shows when the
+// running binary was built.  Applied centrally in set_title() so the runtime
+// status title from app.cpp keeps the stamp too.
+static const char* jill_build_stamp() {
+    static const std::string stamp = std::string(__DATE__) + " " + __TIME__;
+    return stamp.c_str();
+}
+
+static std::string jill_window_title(const char* title) {
+    std::string out = (title && *title) ? title : "Jill-EX";
+    out += "  [built ";
+    out += jill_build_stamp();
+    out += "]";
+    return out;
+}
 
 #ifdef JILL_HAVE_SDL
 
@@ -70,8 +88,8 @@ public:
         }
 #endif
         jill_paths::trace("sdl screen: video mode %dx%d", window_w, window_h);
-        window_ = SDL_CreateWindow("Jill (port skeleton)", 0, 0, window_w,
-                                   window_h, 0);
+        window_ = SDL_CreateWindow(jill_window_title(nullptr).c_str(), 0, 0,
+                                   window_w, window_h, 0);
 #else
 #ifdef JILL_PSP
         // The PSP has a fixed 480x272 panel.  Windowed/resolution settings are
@@ -117,9 +135,11 @@ public:
 #ifdef JILL_PSP
         // The PSP driver maps the window 1:1 to its framebuffer; a centred,
         // resizable desktop window would only confuse its flip bookkeeping.
-        window_ = SDL_CreateWindow("Jill-EX", 0, 0, window_w, window_h, 0);
+        window_ = SDL_CreateWindow(jill_window_title(nullptr).c_str(), 0, 0,
+                                   window_w, window_h, 0);
 #else
-        window_ = SDL_CreateWindow("Jill (port skeleton)", SDL_WINDOWPOS_CENTERED,
+        window_ = SDL_CreateWindow(jill_window_title(nullptr).c_str(),
+                                   SDL_WINDOWPOS_CENTERED,
                                    SDL_WINDOWPOS_CENTERED, window_w, window_h,
                                    SDL_WINDOW_RESIZABLE);
 #endif
@@ -280,7 +300,8 @@ public:
 
     void set_title(const char* title) override {
         if (window_) {
-            SDL_SetWindowTitle(window_, title);
+            const std::string full = jill_window_title(title);
+            SDL_SetWindowTitle(window_, full.c_str());
         }
     }
 
@@ -289,6 +310,10 @@ public:
             mode = jill_scale::kInteger;
         }
         scale_mode_ = mode;
+    }
+
+    void set_pixel_aspect(float aspect) override {
+        pixel_aspect_ = (aspect > 1.01f && aspect <= 2.0f) ? aspect : 1.0f;
     }
 
     void set_mouse_grab(bool on) override {
@@ -347,25 +372,30 @@ public:
             oh <= 0) {
             return false;
         }
+        // Use the live frame size: widescreen presents 432x200, so mapping
+        // through a hardcoded 320x200 puts the maker cursor off by the extra
+        // columns.
+        const int fw = Framebuffer::W;
+        const int fh = Framebuffer::H;
         const jill_scale::Fit fit =
-            jill_scale::compute_fit(320, 200, ow, oh, scale_mode_);
+            jill_scale::compute_fit(fw, fh, ow, oh, scale_mode_, pixel_aspect_);
         if (fit.w <= 0 || fit.h <= 0) {
             return false;
         }
         const float px = static_cast<float>(wx) * ow / ww;
         const float py = static_cast<float>(wy) * oh / wh;
-        x = static_cast<int>((px - fit.x) * 320.0f / fit.w);
-        y = static_cast<int>((py - fit.y) * 200.0f / fit.h);
+        x = static_cast<int>((px - fit.x) * fw / fit.w);
+        y = static_cast<int>((py - fit.y) * fh / fit.h);
         // Clicking in the letterbox saturates at the nearest frame edge.
         if (x < 0) {
             x = 0;
-        } else if (x >= 320) {
-            x = 319;
+        } else if (x >= fw) {
+            x = fw - 1;
         }
         if (y < 0) {
             y = 0;
-        } else if (y >= 200) {
-            y = 199;
+        } else if (y >= fh) {
+            y = fh - 1;
         }
         return true;
 #else
@@ -381,25 +411,25 @@ public:
             pw = surface_->w;
             ph = surface_->h;
         }
+        const int fw = Framebuffer::W;
+        const int fh = Framebuffer::H;
         const jill_scale::Fit fit =
-            jill_scale::compute_fit(320, 200, pw, ph, scale_mode_);
-        const float scale_x =
-            static_cast<float>(fit.w) / static_cast<float>(320);
-        const float scale_y =
-            static_cast<float>(fit.h) / static_cast<float>(200);
+            jill_scale::compute_fit(fw, fh, pw, ph, scale_mode_, pixel_aspect_);
+        const float scale_x = static_cast<float>(fit.w) / static_cast<float>(fw);
+        const float scale_y = static_cast<float>(fit.h) / static_cast<float>(fh);
         const int px = wx * pw / ww;
         const int py = wy * ph / wh;
         x = static_cast<int>((px - fit.x) / (scale_x > 0.0f ? scale_x : 1.0f));
         y = static_cast<int>((py - fit.y) / (scale_y > 0.0f ? scale_y : 1.0f));
         if (x < 0) {
             x = 0;
-        } else if (x >= 320) {
-            x = 319;
+        } else if (x >= fw) {
+            x = fw - 1;
         }
         if (y < 0) {
             y = 0;
-        } else if (y >= 200) {
-            y = 199;
+        } else if (y >= fh) {
+            y = fh - 1;
         }
         return true;
 #endif
@@ -429,24 +459,26 @@ public:
             oh <= 0) {
             return false;
         }
+        const int fw = Framebuffer::W;
+        const int fh = Framebuffer::H;
         const jill_scale::Fit fit =
-            jill_scale::compute_fit(320, 200, ow, oh, scale_mode_);
+            jill_scale::compute_fit(fw, fh, ow, oh, scale_mode_, pixel_aspect_);
         if (fit.w <= 0 || fit.h <= 0) {
             return false;
         }
         const float px = nx * static_cast<float>(ow);
         const float py = ny * static_cast<float>(oh);
-        x = static_cast<int>((px - fit.x) * 320.0f / fit.w);
-        y = static_cast<int>((py - fit.y) * 200.0f / fit.h);
+        x = static_cast<int>((px - fit.x) * fw / fit.w);
+        y = static_cast<int>((py - fit.y) * fh / fit.h);
         if (x < 0) {
             x = 0;
-        } else if (x >= 320) {
-            x = 319;
+        } else if (x >= fw) {
+            x = fw - 1;
         }
         if (y < 0) {
             y = 0;
-        } else if (y >= 200) {
-            y = 199;
+        } else if (y >= fh) {
+            y = fh - 1;
         }
         return true;
 #endif
@@ -492,7 +524,7 @@ private:
             return false;
         }
         const jill_scale::Fit fit =
-            jill_scale::compute_fit(320, 200, ow, oh, scale_mode_);
+            jill_scale::compute_fit(320, 200, ow, oh, scale_mode_, pixel_aspect_);
         rect.x = fit.x * ww / ow;
         rect.y = fit.y * wh / oh;
         rect.w = fit.w * ww / ow;
@@ -506,7 +538,7 @@ private:
         }
 #else
         const jill_scale::Fit fit =
-            jill_scale::compute_fit(320, 200, ww, wh, scale_mode_);
+            jill_scale::compute_fit(320, 200, ww, wh, scale_mode_, pixel_aspect_);
         rect.w = fit.w;
         rect.h = fit.h;
         rect.x = fit.x;
@@ -528,7 +560,7 @@ private:
             return;
         }
         const jill_scale::Fit fit =
-            jill_scale::compute_fit(w, h, vm.width, vm.height, scale_mode_);
+            jill_scale::compute_fit(w, h, vm.width, vm.height, scale_mode_, pixel_aspect_);
         const int out_w = fit.w;
         const int out_h = fit.h;
         const int off_x = fit.x;
@@ -551,7 +583,10 @@ private:
             }
         }
 
-        if (scale_mode_ == jill_scale::kInteger) {
+        // With aspect correction the X/Y scales differ, so the integer fast
+        // path (which assumes one uniform scale) cannot be used; the generic
+        // scaler below does nearest sampling on both axes instead.
+        if (scale_mode_ == jill_scale::kInteger && pixel_aspect_ == 1.0f) {
             // Build one scaled row, then copy it into the `scale` destination
             // rows.  memcpy into the write-combined framebuffer is much faster
             // than per-pixel stores.
@@ -633,7 +668,7 @@ private:
         const bool vertical = (scale_mode_ == jill_scale::kVertical);
         const bool linear = (scale_mode_ == jill_scale::kFull);
         const jill_scale::Fit fit =
-            jill_scale::compute_fit(w, h, out_pw, out_ph, scale_mode_);
+            jill_scale::compute_fit(w, h, out_pw, out_ph, scale_mode_, pixel_aspect_);
         int tex_h = h;
         if (vertical) {
             tex_h = std::max(1, fit.h);
@@ -696,7 +731,7 @@ private:
         SDL_FillRect(s, nullptr, 0);  // black letterbox
 
         const jill_scale::Fit fit =
-            jill_scale::compute_fit(w, h, s->w, s->h, scale_mode_);
+            jill_scale::compute_fit(w, h, s->w, s->h, scale_mode_, pixel_aspect_);
         const int out_w = fit.w;
         const int out_h = fit.h;
         const int off_x = fit.x;
@@ -721,7 +756,9 @@ private:
             return v;
         };
 
-        if (scale_mode_ == jill_scale::kInteger) {
+        // Aspect correction gives unequal X/Y scales, so fall through to the
+        // generic nearest sampler instead of the uniform integer fast path.
+        if (scale_mode_ == jill_scale::kInteger && pixel_aspect_ == 1.0f) {
             const int scale = out_w / w;
             for (int sy = 0; sy < h; ++sy) {
                 const uint32_t* src = argb + static_cast<size_t>(sy) * w;
@@ -796,6 +833,7 @@ private:
     bool mouse_grabbed_ = false;
     SDL_Rect mouse_rect_{};
     int scale_mode_ = jill_scale::kInteger;
+    float pixel_aspect_ = 1.0f;  // 1.2 = DOS 320x200 displayed at 4:3
     jill_scale::Scaler scaler_;
 #ifndef JILL_DIRECT_PRESENT
     std::vector<uint32_t> vert_buf_;

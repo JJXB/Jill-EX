@@ -23,6 +23,7 @@ struct StudioOptions {
     std::string out_dir = "tools/jill_studio/out";
     std::string jill_exe;             // --jill-exe (music renderer)
     int window_scale = 3;
+    bool widescreen = false;  // --widescreen / [video] widescreen
     double music_seconds = 60.0;
     bool selftest = false;  // --selftest: no window, exercise the asset I/O
 };

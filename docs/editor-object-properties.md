@@ -95,7 +95,7 @@ or item/level id changes behaviour.
 | 9 | INCHWORM | 16×8 | — | dx = direction/speed | — | 0/1 walk frame | tick counter | — | hit cooldown | — |
 | 10 | ZAPPER | 32×16 | — | — | — | — | 0-4 animation | — | — | — |
 | 11 | BOBSLUG | 24×24 | 0 crawl; 1-5 bob/turn | dx = direction/speed | — | ticker | — | — | hit cooldown | — |
-| 12 | CHECKPT | 16×16 | 0 normal; 3 ending marker; 4 spawn/recover | dx/dy = map-avatar spawn position for TINY | — | reset to 0 on spawn | level id that this checkpoint enters | — | — | warp/music/macro/end command |
+| 12 | CHECKPT | 16×16 | 0 soft respawn on death (keep live board); 1 full level reset on death; 3 ending marker; 4 spawn/recover | dx/dy = map-avatar spawn position for TINY | — | reset to 0 on spawn | level id that this checkpoint enters | — | — | warp/music/macro/end command (`*name.ddt` selects the level's start track by p13) |
 | 13 | PAUL | 24×32 | pose/frame selector | — | — | — | — | — | — | — |
 | 14 | KEY | 16×8 | — | — | — | — | 8-phase blink | — | — | — |
 | 15 | PAD | 16×16 | -1 sends code 4; 0 sends code 3; 1 sends code 5 | — | — | — | trigger channel | — | — | — |

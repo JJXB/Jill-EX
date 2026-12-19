@@ -26,6 +26,7 @@ game and the demo studio find them. Options:
 --out DIR           default folder for imported/exported files
 --jill-exe FILE     built port jill.exe used to render music WAVs
 --scale N           integer window scale (default 3)
+--widescreen        widen the board view to 432 px (or jill.ini [video] widescreen)
 --music-seconds N   length of exported CMF WAVs (default 60)
 --selftest          no window; round-trip the asset I/O and print results
 ```

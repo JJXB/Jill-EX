@@ -323,7 +323,7 @@ private:
     uint64_t undo_coalesce_ = 0;
 
     bool show_grid_ = false;
-    bool show_minimap_ = true;
+    bool show_minimap_ = false;
     bool mini_dirty_ = true;
     std::array<uint8_t, Board::kCols * Board::kRows> mini_px_{};
     std::array<uint8_t, 600> tile_colour_{};

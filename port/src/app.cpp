@@ -87,7 +87,7 @@ void compose_stereo(Framebuffer& out, const Framebuffer& left,
                         Framebuffer::W);
         }
     } else if (mode == 2) {
-        constexpr int kHalf = Framebuffer::W / 2;
+        const int kHalf = Framebuffer::W / 2;
         for (int y = 0; y < Framebuffer::H; ++y) {
             const size_t row = static_cast<size_t>(y) * Framebuffer::W;
             for (int x = 0; x < kHalf; ++x) {
@@ -102,9 +102,7 @@ void compose_stereo(Framebuffer& out, const Framebuffer& left,
     }
 }
 
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
-    defined(JILL_VITA)
-// --- console debug overlay --------------------------------------------------
+// --- performance / debug overlay (available on every build) ----------------
 struct PerfStats {
     double fps = 0.0;
     double frame_ms = 0.0;
@@ -139,7 +137,6 @@ void draw_debug_overlay(Framebuffer& fb, Engine& engine, const PerfStats& p,
     engine.draw_text(fb, 3, 20, 7, l2);
     engine.draw_text(fb, 3, 29, 7, l3);
 }
-#endif  // JILL_PS4
 
 // Optional frame-rate counter (VIDEO menu).  It sits at the left end of the
 // classic title strip (titles are centred, so the space is free) or just under
@@ -399,45 +396,53 @@ void filter_crt(std::vector<uint32_t>& argb, int w, int h, int blur,
                 int mode) {
     static std::vector<uint32_t> src;
     src = argb;
-    const float amount = mode == 3 ? 0.12f
-                         : mode == 4 ? 0.85f
-                                     : std::max(0, std::min(100, blur)) / 100.0f;
-    const float scan_dark = mode == 3 ? 0.55f
-                            : mode == 4 ? 0.90f
-                                        : 0.72f;
-    const float vignette = mode == 3 ? 0.12f
-                           : mode == 4 ? 0.28f
-                                       : 0.22f;
-    const float floor_v = mode == 3 ? 0.78f
-                          : mode == 4 ? 0.58f
-                                      : 0.62f;
-    const float cx = (w - 1) * 0.5f;
-    const float cy = (h - 1) * 0.5f;
+    // Fixed point (8-bit) throughout: the old float loop cost ~42 ms per frame
+    // on Vita's CPU.  All factors are 0..256 and the per-column table is built
+    // once per resolution change.
+    const int amount = mode == 3 ? 31
+                       : mode == 4 ? 218
+                                   : std::max(0, std::min(100, blur)) * 256 / 100;
+    const int scan_dark = mode == 3 ? 141 : mode == 4 ? 230 : 184;
+    const int vignette = mode == 3 ? 31 : mode == 4 ? 72 : 56;
+    const int floor_v = mode == 3 ? 200 : mode == 4 ? 148 : 159;
+    static std::vector<int> dx2;
+    static int cached_w = 0;
+    if (w != cached_w) {
+        dx2.resize(w);
+        const float inv = 4.0f / static_cast<float>(w * w);
+        for (int x = 0; x < w; ++x) {
+            const float d = static_cast<float>(x - (w - 1) * 0.5f);
+            dx2[static_cast<size_t>(x)] =
+                static_cast<int>(d * d * inv * 256.0f);
+        }
+        cached_w = w;
+    }
+    const float inv_y = 4.0f / static_cast<float>(h * h);
     for (int y = 0; y < h; ++y) {
         const size_t row = static_cast<size_t>(y) * w;
-        const float sy = (y & 1) ? scan_dark : 1.0f;
-        const float dy = (y - cy) / (h * 0.5f);
+        const int sy = (y & 1) ? scan_dark : 256;
+        const float dy = static_cast<float>(y - (h - 1) * 0.5f);
+        const int dy2 = static_cast<int>(dy * dy * inv_y * 256.0f);
         for (int x = 0; x < w; ++x) {
             const uint32_t l = src[row + (x > 0 ? x - 1 : x)];
             const uint32_t c = src[row + x];
             const uint32_t r = src[row + (x + 1 < w ? x + 1 : x)];
-            const float dx = (x - cx) / (w * 0.5f);
-            float v = 1.0f - vignette * (dx * dx + dy * dy);
+            int v = 256 - ((vignette * (dx2[static_cast<size_t>(x)] + dy2)) >> 8);
             if (v < floor_v) {
                 v = floor_v;
             }
-            const float scale = sy * v;
+            const int scale = (sy * v) >> 8;
             uint32_t out = 0xFF000000u;
             for (int s = 16; s >= 0; s -= 8) {
-                const float centre = static_cast<float>((c >> s) & 0xFF);
-                const float sides = static_cast<float>(
-                    (((l >> s) & 0xFF) + ((r >> s) & 0xFF)) * 0.5f);
-                const float mixed = centre * (1.0f - amount) + sides * amount;
-                uint32_t ch = static_cast<uint32_t>(mixed * scale + 0.5f);
+                const int centre = static_cast<int>((c >> s) & 0xFF);
+                const int sides = static_cast<int>(
+                    (((l >> s) & 0xFF) + ((r >> s) & 0xFF)) >> 1);
+                const int mixed = (centre * (256 - amount) + sides * amount) >> 8;
+                int ch = (mixed * scale) >> 8;
                 if (ch > 255) {
                     ch = 255;
                 }
-                out |= ch << s;
+                out |= static_cast<uint32_t>(ch) << s;
             }
             argb[row + x] = out;
         }
@@ -516,6 +521,13 @@ void expand_palette(const uint8_t* pal, const std::vector<uint8_t>& px,
 #endif  // !JILL_PSP
 
 int run_headless(Engine& engine, const Options& opt) {
+    // Headless dumps honour --widescreen too, so the PPM shows the same wide
+    // playfield and adapted classic HUD as the windowed build.
+    if (opt.widescreen) {
+        Framebuffer::set_width(432);
+    }
+    engine.set_playfield_zoom(opt.playfield_zoom);
+    engine.set_ant_sharpness(opt.ant_sharpness);
     std::printf("%s\n", engine.status().c_str());
     if (!engine.caption().empty()) {
         std::string cap = engine.caption();
@@ -678,7 +690,13 @@ int run_headless(Engine& engine, const Options& opt) {
             engine.set_stereo_shift(0);
             engine.set_stereo_convergence(0);
             if (opt.camera_x >= 0 && opt.camera_y >= 0) {
-                engine.render_at(fb, opt.camera_x, opt.camera_y, false);
+                // Clamp the debug camera to the board; render_at itself is also
+                // used for arbitrary artwork crops, so it cannot clamp here.
+                const int cx = std::min(
+                    opt.camera_x, Board::kCols * 16 - Framebuffer::W);
+                const int cy = std::min(
+                    opt.camera_y, Board::kRows * 16 - Framebuffer::H);
+                engine.render_at(fb, cx, cy, false);
             } else {
                 engine.render(fb);
             }
@@ -1292,6 +1310,8 @@ bool apply_selection(Engine& engine, const std::vector<GameDef>& games,
     const std::string font_name = engine.font_name();
     const int menu_border_ext = engine.menu_border_ext();
     const bool turtle = engine.turtle();
+    const int playfield_zoom = engine.playfield_zoom();
+    const int ant_sharpness = engine.ant_sharpness();
     const bool hud_hidden = engine.hud_hidden();
     const int respawn_mode = engine.respawn_mode();
     const bool phoenix_water = engine.phoenix_water_death();
@@ -1314,6 +1334,8 @@ bool apply_selection(Engine& engine, const std::vector<GameDef>& games,
     engine.set_font_name(font_name);
     engine.set_menu_border_ext(menu_border_ext);
     engine.set_turtle(turtle);
+    engine.set_playfield_zoom(playfield_zoom);
+    engine.set_ant_sharpness(ant_sharpness);
     engine.set_fast_dialogs(fast_dialogs);
     engine.set_hud_classic(hud);  // camera centre depends on the HUD style
     engine.set_hud_hidden(hud_hidden);
@@ -1767,13 +1789,13 @@ bool menu_open(const Menu& m) { return m.screen != MenuScreen::Closed; }
 
 // OPTIONS row indices.  The touch layout row only exists on Android, where the
 // on-screen controls are drawn at all.
-constexpr int kOptionsMusicRow = 8;
+constexpr int kOptionsMusicRow = 7;
 #ifdef JILL_ANDROID
-constexpr int kOptionsTouchRow = 9;
-constexpr int kOptionsTouchEnableRow = 10;
-constexpr int kOptionsBackRow = 11;
+constexpr int kOptionsTouchRow = 8;
+constexpr int kOptionsTouchEnableRow = 9;
+constexpr int kOptionsBackRow = 10;
 #else
-constexpr int kOptionsBackRow = 9;
+constexpr int kOptionsBackRow = 8;
 #endif
 
 int& menu_sel(Menu& m) {
@@ -1970,13 +1992,19 @@ struct VideoSettings {
     int high_fps = 60;   // presentation rate, 0 = 18.2 Hz
     int splash = -1;     // -1 auto, 0 off, N = games[N-1] splash
     bool interpolate = true;  // high-framerate smoothing (needs high_fps > 0)
+    int interp_pct = 100;     // 0 snap, 100 full smoothing
+    int interp_mode = 0;      // 0 linear, 1 smoothstep, 2 ease-out
     bool fps_counter = false; // frame-rate counter overlay
     bool input_lag = false;   // interpolation/response lag overlay
     bool perf_overlay = false; // per-stage CPU timing overlay
     int filter = 0;      // 0 none, 1 smooth, 2 CRT, 3 CRT crisp, 4 CRT blurry
     int blur = 35;       // smooth/CRT blur amount, 0..100
     int color_mode = 0;  // 0 VGA, 1 EGA, 2 CGA
+    int playfield_zoom = 100;  // Ant Mode, 75..100 percent
+    int ant_sharpness = 0;     // bilinear sharpness, 0..100
     int scaler = 0;      // 0 integer, 1 fractional, 2 vertical, 3 bilinear, 4 fill
+    int pixel_aspect = 1;  // 1 DOS 4:3 (1.2x tall pixels), 0 square pixels
+    bool widescreen = false;  // wider framebuffer, expanded horizontal view
     int stereo = 0;      // 0 off, 1 row-interlaced, 2 half-width SBS
     int stereo_depth = 2;  // per-eye horizontal separation in source pixels
     int stereo_convergence = 0;  // common inward pull for both eyes
@@ -2005,7 +2033,37 @@ const char* filter_name(int filter) {
     }
 }
 
-int filter_next(int filter) { return (filter + 1) % 5; }
+// Both directions are reversible: NONE -> SMOOTH -> CRT -> CRT CRISP ->
+// CRT BLURRY -> NONE, and left walks the same chain backwards.
+int filter_step(int filter, int delta) { return (filter + 5 + delta) % 5; }
+
+// DOS VGA's 320x200 mode was displayed on a 4:3 monitor, so each source row
+// is 1.2x taller than a square pixel (effective picture 320x240).
+constexpr float kDosPixelAspect = 1.2f;
+float pixel_aspect_value(int mode) { return mode ? kDosPixelAspect : 1.0f; }
+const char* pixel_aspect_name(int mode) { return mode ? "DOS 4:3" : "SQUARE"; }
+
+// Frame width for the expanded view.  The Vita's 960x544 panel fits 30 tiles
+// at 2x (960 px) with DOS tall pixels (480 px high), so use 480 there; on PC
+// 27 tiles (432 px) keeps the picture a comfortable 1.8:1.
+int widescreen_width() {
+#ifdef JILL_VITA
+    return 480;
+#else
+    return 432;
+#endif
+}
+int ui_center_offset() {
+    return Framebuffer::W > 320 ? (Framebuffer::W - 320) / 2 : 0;
+}
+
+const char* interp_mode_name(int mode) {
+    switch (mode) {
+        case 1: return "SMOOTHSTEP";
+        case 2: return "EASE OUT";
+        default: return "LINEAR";
+    }
+}
 
 const char* color_mode_name(int mode) {
     switch (mode) {
@@ -2084,7 +2142,9 @@ int window_height(const VideoSettings& v) {
     const int h = v.resolution ? kResolutions[v.resolution].h : 480;
 #else
     int h = v.resolution ? kResolutions[v.resolution].h
-                         : Framebuffer::H * v.scale;
+                         : static_cast<int>(Framebuffer::H * v.scale *
+                                            pixel_aspect_value(v.pixel_aspect) +
+                                            0.5f);
 #endif
 #ifdef JILL_VITA
     h = std::min(h, 544);
@@ -2385,6 +2445,7 @@ std::vector<std::string> menu_items(const Menu& m, bool started,
                 v.push_back("START GAME");
                 v.push_back("HIGH SCORES");
                 v.push_back("OPTIONS");
+                v.push_back("CHEATS");
                 v.push_back("NOISEMAKER");
                 v.push_back("JILL MAKER");
                 v.push_back("QUIT TO MAIN MENU");
@@ -2515,13 +2576,13 @@ std::vector<std::string> menu_items(const Menu& m, bool started,
         }
         case MenuScreen::Options:
 #ifdef JILL_ANDROID
-            return {"HUD", "VIDEO", "SOUND", "CHEATS", "CONTROLS", "MENUS",
+            return {"HUD", "VIDEO", "SOUND", "CONTROLS", "MENUS",
                     "GAMEPLAY", "ASSETS", "MUSIC PLAYER", "TOUCH CONTROLS",
                     std::string("ON-SCREEN PAD: ") +
                         (g_touch_enabled ? "ON" : "OFF"),
                     "BACK"};
 #else
-            return {"HUD", "VIDEO", "SOUND", "CHEATS", "CONTROLS", "MENUS",
+            return {"HUD", "VIDEO", "SOUND", "CONTROLS", "MENUS",
                     "GAMEPLAY", "ASSETS", "MUSIC PLAYER", "BACK"};
 #endif
         case MenuScreen::Video: {
@@ -2541,14 +2602,20 @@ std::vector<std::string> menu_items(const Menu& m, bool started,
                         kResolutions[video.resolution % kResolutionCount].label,
                     std::string("HIGH FRAMERATE: ") +
                         high_fps_name(video.high_fps),
-                    std::string("INTERPOLATE: ") +
+                    std::string("INTERPOLATION: ") +
                         (video.high_fps <= 0
                              ? "N/A (HIGH FRAMERATE OFF)"
-                             : (video.interpolate ? "ON" : "OFF")),
+                             : std::to_string(video.interp_pct) + "%"),
+                    std::string("INTERP MODE: ") +
+                        interp_mode_name(video.interp_mode),
                     std::string("FILTER: ") + filter_name(video.filter),
                     std::string("BLUR: ") + std::to_string(video.blur) + "%",
                     std::string("COLOUR: ") + color_mode_name(video.color_mode),
                     std::string("SCALER: ") + scaler_name(video.scaler),
+                    std::string("PIXEL ASPECT: ") +
+                        pixel_aspect_name(video.pixel_aspect),
+                    std::string("WIDESCREEN: ") +
+                        (video.widescreen ? "ON" : "OFF"),
                     std::string("FPS COUNTER: ") +
                         (video.fps_counter ? "ON" : "OFF"),
                     "BACK"};
@@ -2714,7 +2781,7 @@ std::vector<std::string> menu_items(const Menu& m, bool started,
                         (engine.respawn_mode() == 1
                              ? "RESET TO LEVEL START"
                              : (engine.respawn_mode() == 2 ? "NO RESET"
-                                                           : "RESET TO CHECKPOINT")),
+                                                           : "CHECKPT STATE")),
                     std::string("PHOENIX WATER DEATH: ") +
                         (engine.phoenix_water_death() ? "ON" : "OFF"),
                     std::string("THROW FROM VINES: ") +
@@ -3230,11 +3297,15 @@ void draw_classic_menu(Framebuffer& fb, Engine& engine, const Menu& m,
                        const std::vector<std::string>& items, int sel,
                        bool in_game,
                        const std::vector<uint8_t>& classic_px) {
+    // In widescreen, fixed 320-px menu art is centred with black side bars.
+    // Front-end menus render into a temporary 320-wide frame (so this is 0);
+    // in-game overlays stay in the wide frame and need the shift.
+    const int xoff = in_game ? ui_center_offset() : 0;
     if (!in_game) {
         // The classic viewport is the 240x160 intro-board section.  It is
         // drawn before the frame so the frame edges cover its border.
         if (classic_px.size() == static_cast<size_t>(240) * 160) {
-            constexpr int vx = 80;
+            const int vx = 80 + xoff;
             constexpr int vy = 16;
             constexpr int vw = 232;
             constexpr int vh = 160;
@@ -3295,7 +3366,7 @@ void draw_classic_menu(Framebuffer& fb, Engine& engine, const Menu& m,
     boxh = std::min(boxh, 152);
     boxh = ((boxh + 7) / 8) * 8;
 
-    int bx = std::max(76, std::min(80, 312 - boxw));
+    int bx = std::max(76, std::min(80, 312 - boxw)) + xoff;
     int by = (Framebuffer::H - boxh) / 2;
     by = std::max(28, std::min(by, 176 - boxh));
     engine.draw_menu_window(fb, bx, by, boxw, boxh);
@@ -3419,6 +3490,32 @@ void draw_menu(Framebuffer& fb, Engine& engine, Menu& m, bool started,
                       backdrop.classic_px);
 }
 
+// Front-end menus are authored for the original 320-px frame.  In widescreen
+// render them into a temporary 320-wide frame and centre-blit with black side
+// bars, so the menu layout does not stretch or lose its fixed positions.
+void draw_menu_centered(Framebuffer& out, Engine& engine, Menu& m, bool started,
+                        const VideoSettings& video, const Bindings& bindings,
+                        ThemeBackdrop& backdrop, const std::vector<GameDef>& games,
+                        const MusicPlayer& audio, const ExternalAssets& assets) {
+    if (Framebuffer::W <= 320 || started) {
+        draw_menu(out, engine, m, started, video, bindings, backdrop, games,
+                  audio, assets);
+        return;
+    }
+    const int wide = Framebuffer::W;
+    Framebuffer::set_width(320);
+    Framebuffer ui;
+    draw_menu(ui, engine, m, started, video, bindings, backdrop, games, audio,
+              assets);
+    Framebuffer::set_width(wide);
+    const int off = (wide - 320) / 2;
+    out.fill_rect(0, 0, wide, Framebuffer::H, 0);
+    for (int y = 0; y < Framebuffer::H; ++y) {
+        std::memcpy(out.px.data() + static_cast<size_t>(y) * wide + off,
+                    ui.px.data() + static_cast<size_t>(y) * 320, 320);
+    }
+}
+
 // Jill Select: find the chosen game's player colour table.  Look 0 keeps the
 // running episode; 1..N indexes the installed game list.
 std::string player_look_name(const std::vector<GameDef>& games, int look) {
@@ -3514,8 +3611,9 @@ void draw_hiscore_entry(Framebuffer& fb, Engine& engine,
     if (!p.active) {
         return;
     }
+    const int xoff = ui_center_offset();
     if (kb && kb->active()) {
-        const int x = 6;
+        const int x = 6 + xoff;
         const int y = 10;
         const int w = 308;
         const int h = 172;
@@ -3536,7 +3634,7 @@ void draw_hiscore_entry(Framebuffer& fb, Engine& engine,
                          "DPAD MOVE  A TYPE  Y DEL  LB/RB CURSOR  START OK");
         return;
     }
-    const int x = 46;
+    const int x = 46 + xoff;
     const int y = 66;
     const int w = 228;
     const int h = 68;
@@ -3750,6 +3848,8 @@ bool start_game(Engine& engine, const std::vector<GameDef>& games, int index,
     const std::string font_name = engine.font_name();
     const int menu_border_ext = engine.menu_border_ext();
     const bool turtle = engine.turtle();
+    const int playfield_zoom = engine.playfield_zoom();
+    const int ant_sharpness = engine.ant_sharpness();
     const bool hud_hidden = engine.hud_hidden();
     const int respawn_mode = engine.respawn_mode();
     const bool phoenix_water = engine.phoenix_water_death();
@@ -3772,6 +3872,8 @@ bool start_game(Engine& engine, const std::vector<GameDef>& games, int index,
     engine.set_font_name(font_name);
     engine.set_menu_border_ext(menu_border_ext);
     engine.set_turtle(turtle);
+    engine.set_playfield_zoom(playfield_zoom);
+    engine.set_ant_sharpness(ant_sharpness);
     engine.set_fast_dialogs(fast_dialogs);
     engine.set_hud_classic(hud);  // camera centre depends on the HUD style
     engine.set_hud_hidden(hud_hidden);
@@ -3970,14 +4072,22 @@ int run_sdl(const Options& opt, Engine& engine,
     video.resolution = opt.resolution;
     video.high_fps = opt.high_fps;
     video.splash = opt.splash;
-    video.interpolate = opt.interpolate;
+    video.interp_pct = std::max(0, std::min(100, opt.interp_pct));
+    video.interp_mode = std::max(0, std::min(2, opt.interp_mode));
+    video.interpolate = video.interp_pct > 0;
     video.fps_counter = opt.fps_counter;
     video.input_lag = opt.input_lag;
     video.perf_overlay = opt.perf_overlay;
     video.filter = opt.filter;
     video.blur = std::max(0, std::min(100, opt.blur));
     video.color_mode = std::max(0, std::min(2, opt.color_mode));
+    video.playfield_zoom = std::max(75, std::min(100, opt.playfield_zoom));
+    video.ant_sharpness = std::max(0, std::min(100, opt.ant_sharpness));
+    engine.set_playfield_zoom(video.playfield_zoom);
+    engine.set_ant_sharpness(video.ant_sharpness);
     video.scaler = opt.scaler;
+    video.pixel_aspect = opt.pixel_aspect ? 1 : 0;
+    video.widescreen = opt.widescreen;
     video.stereo = kStereoEnabled && opt.stereo == 1 ? 1 : 0;
     video.stereo_depth = opt.stereo_depth;
     video.stereo_convergence = opt.stereo_convergence;
@@ -4048,6 +4158,7 @@ int run_sdl(const Options& opt, Engine& engine,
                       palette)) {
         return 1;
     }
+    // Ant Mode is temporarily disabled, so the DAC LUT it needs is not built.
     std::vector<uint32_t> argb(static_cast<size_t>(Framebuffer::W) * Framebuffer::H);
 
     // External pack root (`<base>/external` by default).  Missing folders are
@@ -4279,7 +4390,31 @@ int run_sdl(const Options& opt, Engine& engine,
             video.resolution ? kResolutions[video.resolution].w : 0;
         const int display_h =
             video.resolution ? kResolutions[video.resolution].h : 0;
+        // Widescreen widens the game frame to 27 tiles (432 px).  With DOS
+        // tall pixels that presents as 432x240, a wide viewport with more of
+        // the level visible instead of a stretched 320x200 image.
+        const int new_w = video.widescreen ? widescreen_width() : 320;
+        // Check the live buffers too, not just the global width.  The global
+        // can be 432 (e.g. restored by draw_menu_centered) while fb/argb are
+        // still 320-wide; presenting those as 432 columns left the extra 112
+        // columns black.  Resizing whenever anything disagrees keeps them in
+        // lockstep with the window.
+        const bool need_resize =
+            Framebuffer::W != new_w || fb.w != new_w ||
+            static_cast<int>(argb.size()) / Framebuffer::H != new_w;
+        if (need_resize) {
+            Framebuffer::set_width(new_w);
+            fb.resize();
+            stereo_left.resize();
+            stereo_right.resize();
+            argb.assign(static_cast<size_t>(Framebuffer::W) * Framebuffer::H, 0);
+            theme_backdrop.built = -1;  // cached art was sized for the old width
+        }
         screen->set_scale_mode(video.scaler);
+        screen->set_pixel_aspect(pixel_aspect_value(video.pixel_aspect));
+        jill_paths::trace("video: apply fb=%d window=%dx%d wide=%d",
+                          Framebuffer::W, window_width(video),
+                          window_height(video), video.widescreen ? 1 : 0);
         screen->apply(window_width(video), window_height(video), video.mode,
                       display_w, display_h);
     };
@@ -4697,7 +4832,10 @@ int run_sdl(const Options& opt, Engine& engine,
             sel = page * kPageRows;
             return;
         }
-        auto toggle_option = [&]() {
+        auto toggle_option = [&](int dir) {
+            if (dir == 0) {
+                dir = 1;
+            }
             if (menu.screen == MenuScreen::Hud && sel == 0) {
                 engine.set_hud_classic(!engine.hud_classic());
             } else if (menu.screen == MenuScreen::Hud && sel == 1) {
@@ -4753,27 +4891,30 @@ int run_sdl(const Options& opt, Engine& engine,
             } else if (menu.screen == MenuScreen::Enhancements && sel == 6) {
                 engine.set_center_fish_shot(!engine.center_fish_shot());
             } else if (menu.screen == MenuScreen::Enhancements && sel == 7) {
+                // Reversible chain: default -> game 1 .. N -> external -> default.
                 int look = engine.player_look();
-                if (look < 0) {
-                    look = 0;
-                } else if (look >= static_cast<int>(games.size())) {
-                    look = -1;  // external pack
+                const int count = static_cast<int>(games.size());
+                if (dir > 0) {
+                    look = look < 0 ? 0
+                           : look >= count ? -1
+                                           : look + 1;
                 } else {
-                    ++look;
+                    look = look < 0 ? count - 1
+                           : look == 0 ? -1
+                                       : look - 1;
                 }
                 apply_player_look(engine, games, look, engine.player_suit());
             } else if (menu.screen == MenuScreen::Enhancements && sel == 8) {
-                int suit = engine.player_suit() + 1;
-                if (suit > 8) {
-                    suit = 0;
-                }
+                const int suit =
+                    (engine.player_suit() + 9 + dir) % 9;
                 engine.set_player_suit(suit);
             } else if (menu.screen == MenuScreen::Enhancements && sel == 9) {
                 engine.set_animated_water(!engine.animated_water());
             } else if (menu.screen == MenuScreen::Enhancements && sel == 10) {
                 engine.set_turtle(!engine.turtle());
             } else if (menu.screen == MenuScreen::Enhancements && sel == 11) {
-                engine.set_respawn_mode((engine.respawn_mode() + 1) % 3);
+                engine.set_respawn_mode(
+                    (engine.respawn_mode() + 3 + dir) % 3);
             } else if (menu.screen == MenuScreen::Enhancements && sel == 12) {
                 engine.set_phoenix_water_death(!engine.phoenix_water_death());
             } else if (menu.screen == MenuScreen::Enhancements && sel == 13) {
@@ -4803,7 +4944,7 @@ int run_sdl(const Options& opt, Engine& engine,
                 i = (i + kHighFpsCount + delta) % kHighFpsCount;
                 video.high_fps = kHighFps[i];
                 return;  // presentation rate only; no window change
-            } else if (sel == 8) {
+            } else if (sel == 9) {
                 video.scaler = (video.scaler + 5 + delta) % 5;
             } else {
                 return;  // other rows handled by menu_nav
@@ -4930,14 +5071,15 @@ int run_sdl(const Options& opt, Engine& engine,
                             break;
                         }
                         case 5: menu.screen = MenuScreen::Options; break;
-                        case 6: {
+                        case 6: menu.screen = MenuScreen::Cheats; break;
+                        case 7: {
                             int idx = game_index_for_id(games, engine.game().id);
                             if (idx < 0) idx = 0;
                             menu.nm_sel = idx;
                             menu.screen = MenuScreen::NoisemakerSelect;
                             break;
                         }
-                        case 7: {
+                        case 8: {
                             // JILL MAKER: pick a game, then NEW LEVEL or a board.
                             int idx = game_index_for_id(games, engine.game().id);
                             menu.editor_sel = idx < 0 ? 0 : idx;
@@ -4946,7 +5088,7 @@ int run_sdl(const Options& opt, Engine& engine,
                             menu.screen = MenuScreen::EditorSelect;
                             break;
                         }
-                        case 8:
+                        case 9:
                             if (!begin_hiscore_entry(
                                     score_entry, menu.hi_scores,
                                     engine.game().id,
@@ -5192,14 +5334,12 @@ int run_sdl(const Options& opt, Engine& engine,
                     menu.screen = MenuScreen::Audio;
                     menu.audio_sel = 0;
                 } else if (nav == 5 && sel == 3) {
-                    menu.screen = MenuScreen::Cheats;
-                } else if (nav == 5 && sel == 4) {
                     menu.screen = MenuScreen::Controls;
-                } else if (nav == 5 && sel == 5) {
+                } else if (nav == 5 && sel == 4) {
                     menu.screen = MenuScreen::Menus;
-                } else if (nav == 5 && sel == 6) {
+                } else if (nav == 5 && sel == 5) {
                     menu.screen = MenuScreen::Enhancements;
-                } else if (nav == 5 && sel == 7) {
+                } else if (nav == 5 && sel == 6) {
                     menu.assets_sel = 0;
                     menu.screen = MenuScreen::Assets;
                 } else if (nav == 5 && sel == kOptionsMusicRow) {
@@ -5231,7 +5371,7 @@ int run_sdl(const Options& opt, Engine& engine,
                 } else if (nav == 5 && sel == kOptionsBackRow) {
                     menu.screen = MenuScreen::Main;
                 } else {
-                    toggle_option();
+                    toggle_option(nav == 3 ? -1 : 1);
                 }
                 break;
             case MenuScreen::Audio:
@@ -5243,7 +5383,8 @@ int run_sdl(const Options& opt, Engine& engine,
                 } else if (nav == 5 && sel == 8) {
                     menu.screen = MenuScreen::Options;
                 } else if (sel == 6 && (nav == 5 || nav == 3 || nav == 4)) {
-                    const int next = (music_player.music_mode() + 1) % 4;
+                    const int next = (music_player.music_mode() + 4 +
+                                      (nav == 3 ? -1 : 1)) % 4;
                     music_player.set_music_mode(next);
                 } else if (sel == 5 && (nav == 3 || nav == 4 || nav == 5)) {
                     const int count =
@@ -5355,26 +5496,44 @@ int run_sdl(const Options& opt, Engine& engine,
                 break;
             }
             case MenuScreen::Video:
-                if (nav == 5 && sel == 10) {
+                if (nav == 5 && sel == 13) {
                     menu.screen = MenuScreen::Options;
                 } else if (sel == 4) {
-                    if (nav == 5 || nav == 3 || nav == 4) {
-                        video.interpolate = !video.interpolate;
-                    }
+                    // Interpolation percentage: Left lowers, Right/Enter raises.
+                    video.interp_pct = std::max(0, std::min(100,
+                        video.interp_pct + (nav == 3 ? -10 : 10)));
+                    video.interpolate = video.interp_pct > 0;
                 } else if (sel == 5) {
-                    if (nav == 5 || nav == 3 || nav == 4) {
-                        video.filter = filter_next(video.filter);
-                    }
+                    // Reversible: LINEAR <- SMOOTHSTEP <- EASE OUT ...
+                    video.interp_mode =
+                        (video.interp_mode + 3 + (nav == 3 ? -1 : 1)) % 3;
                 } else if (sel == 6) {
+                    // Reversible: NONE <- SMOOTH <- CRT <- CRISP <- BLURRY ...
+                    video.filter = filter_step(video.filter,
+                                               nav == 3 ? -1 : 1);
+                } else if (sel == 7) {
                     if (nav == 3 || nav == 4 || nav == 5) {
                         video.blur = std::max(0, std::min(100,
                             video.blur + (nav == 3 ? -10 : 10)));
                     }
-                } else if (sel == 7) {
+                } else if (sel == 8) {
                     if (nav == 5 || nav == 3 || nav == 4) {
-                        video.color_mode = (video.color_mode + 1) % 3;
+                        video.color_mode =
+                            (video.color_mode + 3 + (nav == 3 ? -1 : 1)) % 3;
                     }
-                } else if (sel == 9) {
+                } else if (sel == 10) {
+                    if (nav == 5 || nav == 3 || nav == 4) {
+                        video.pixel_aspect = !video.pixel_aspect;
+                        apply_video();  // window height depends on the aspect
+                    }
+                } else if (sel == 11) {
+                    if (nav == 5 || nav == 3 || nav == 4) {
+                        video.widescreen = !video.widescreen;
+                        jill_paths::trace("video: widescreen=%d sel=%d nav=%d",
+                                          video.widescreen ? 1 : 0, sel, nav);
+                        apply_video();  // framebuffer width changes
+                    }
+                } else if (sel == 12) {
                     if (nav == 5 || nav == 3 || nav == 4) {
                         video.fps_counter = !video.fps_counter;
                     }
@@ -5406,7 +5565,7 @@ int run_sdl(const Options& opt, Engine& engine,
                         engine.set_hud_layout(menu.hud_layout);
                     }
                 } else if (sel >= 0 && sel <= 6) {
-                    toggle_option();
+                    toggle_option(nav == 3 ? -1 : 1);
                 }
                 break;
             case MenuScreen::Menus:
@@ -5476,7 +5635,9 @@ int run_sdl(const Options& opt, Engine& engine,
                     } else if (sel == 1) {
                         engine.set_debug_fly(!engine.debug_fly());
                     } else if (sel == 2) {
-                        engine.set_super_jump((engine.super_jump() + 1) % 16);
+                        engine.set_super_jump(
+                            (engine.super_jump() + 16 +
+                             (nav == 3 ? -1 : 1)) % 16);
                     }
                     break;
                 }
@@ -5488,7 +5649,8 @@ int run_sdl(const Options& opt, Engine& engine,
                 } else if (sel == 1) {
                     engine.set_debug_fly(!engine.debug_fly());
                 } else if (sel == 2) {
-                    engine.set_super_jump((engine.super_jump() + 1) % 16);
+                    engine.set_super_jump((engine.super_jump() + 16 +
+                                           (nav == 3 ? -1 : 1)) % 16);
                 } else if (sel == 3) {
                     engine.add_item(2);  // knife
                 } else if (sel == 4) {
@@ -5524,7 +5686,8 @@ int run_sdl(const Options& opt, Engine& engine,
                     }
                     menu.screen = MenuScreen::Closed;
                 } else {
-                    menu.screen = MenuScreen::Options;
+                    // Cheats now live under the in-game pause menu.
+                    menu.screen = MenuScreen::Main;
                 }
                 break;
             case MenuScreen::SaveGame: {
@@ -5715,7 +5878,7 @@ int run_sdl(const Options& opt, Engine& engine,
                 if (nav == 5 && sel >= static_cast<int>(items.size()) - 1) {
                     menu.screen = MenuScreen::Options;
                 } else {
-                    toggle_option();
+                    toggle_option(nav == 3 ? -1 : 1);
                 }
                 break;
             default:
@@ -5724,25 +5887,25 @@ int run_sdl(const Options& opt, Engine& engine,
     };
 
     jill_paths::trace("startup: entering main loop");
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
-    defined(JILL_VITA)
     PerfStats perf;
     uint64_t perf_last_frame = SDL_GetPerformanceCounter();
     uint64_t perf_log_at = perf_last_frame;
 #if defined(JILL_XBOX) || defined(JILL_PSP) || defined(JILL_VITA)
-    // No console on a handheld/console: the periodic perf line in jill.log is
-    // the only feedback when someone reports "it is slow" from a device.
-    const bool perf_timing = true;
+    // Consoles always collect: the periodic perf line in jill.log is the only
+    // feedback when someone reports "it is slow" from a device.
+    const bool perf_timing_always = true;
+#else
+    const bool perf_timing_always = false;
+#endif
+    bool perf_timing = perf_timing_always || opt.debug;
 #ifdef JILL_XBOX
     // Absolute presentation deadline (see the pacer at the end of the loop).
     double next_present = 0.0;
 #endif
-#else
-    const bool perf_timing = opt.debug;
-#endif
-#endif
     while (running) {
         const uint64_t frame_start = SDL_GetPerformanceCounter();
+        // HUD > PERF / --perf-overlay works on every build, not just consoles.
+        perf_timing = perf_timing_always || opt.debug || video.perf_overlay;
         if (video.fps_counter) {
             const double dt = static_cast<double>(frame_start - fps_last) / freq;
             if (dt > 0.0001) {
@@ -5753,8 +5916,6 @@ int run_sdl(const Options& opt, Engine& engine,
             }
         }
         fps_last = frame_start;
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
-    defined(JILL_VITA)
         if (perf_timing) {
             const double dt =
                 static_cast<double>(frame_start - perf_last_frame) / freq;
@@ -5764,7 +5925,6 @@ int run_sdl(const Options& opt, Engine& engine,
             }
             perf_last_frame = frame_start;
         }
-#endif
 #ifdef JILL_PS4
         {
             Ps4PadState pad_now;
@@ -7250,10 +7410,7 @@ int run_sdl(const Options& opt, Engine& engine,
         if (paused) {
             accumulator = 0.0;  // pause the world while a menu is up
         }
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
-    defined(JILL_VITA)
         const uint64_t perf_tick_start = SDL_GetPerformanceCounter();
-#endif
 #ifndef JILL_PSP
         // Pad / touch menu repeat.  SDL delivers one BUTTONDOWN per press and
         // the touch pad emits synthetic button events, so neither repeats on
@@ -7318,8 +7475,6 @@ int run_sdl(const Options& opt, Engine& engine,
             engine.tick();
             accumulator -= step;
         }
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
-    defined(JILL_VITA)
         if (perf_timing) {
             perf.tick_ms = perf_ema(
                 perf.tick_ms,
@@ -7327,7 +7482,6 @@ int run_sdl(const Options& opt, Engine& engine,
                                     perf_tick_start) /
                     freq * 1000.0);
         }
-#endif
         if (ending.active) {
             // Cards advance automatically; Enter/click/A skips ahead and Esc/B
             // leaves the ending immediately.
@@ -7397,10 +7551,18 @@ int run_sdl(const Options& opt, Engine& engine,
             music_player.play_sfx(s >> 8, s & 0xFF);
         }
 
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
-    defined(JILL_VITA)
+        // Keep the live framebuffer/window geometry in sync with VIDEO >
+        // WIDESCREEN.  A toggle made while a menu overlay is open must not
+        // leave the next game frame at the old 320-px width.
+        {
+            const int want_w = video.widescreen ? widescreen_width() : 320;
+            if (Framebuffer::W != want_w || fb.w != want_w ||
+                static_cast<int>(argb.size()) / Framebuffer::H != want_w) {
+                apply_video();
+            }
+        }
+
         const uint64_t perf_draw_start = SDL_GetPerformanceCounter();
-#endif
         if (splash_active) {
             const std::vector<uint8_t>& page = splash_image.pages[splash_page];
             if (page.size() == fb.px.size()) {
@@ -7430,15 +7592,26 @@ int run_sdl(const Options& opt, Engine& engine,
             // current one (alpha ~1).  Starting at 0 is what makes the frame
             // continuous across a tick boundary; offsetting alpha produced a
             // visible backwards jump on every tick.
+            // Xargon-EX style: percentage (0 snap .. 100 full) and a curve
+            // (linear, smoothstep, ease-out) shape the blend between the
+            // previous and current logic ticks.
+            const float raw = static_cast<float>(accumulator / step);
+            float t = raw;
+            if (video.interp_mode == 1) {
+                t = raw * raw * (3.0f - 2.0f * raw);
+            } else if (video.interp_mode == 2) {
+                t = 1.0f - (1.0f - raw) * (1.0f - raw);
+            }
             const float alpha =
                 (!paused && video.interpolate && video.high_fps > 0)
-                    ? static_cast<float>(accumulator / step)
+                    ? (1.0f - (1.0f - t) * (video.interp_pct / 100.0f))
                     : 1.0f;
             frame_alpha = alpha;
             if (editor.active()) {
                 editor.render(fb, engine, alpha);
                 if (menu_open(menu)) {
-                    draw_menu(fb, engine, menu, game_started, video, bindings,
+                    draw_menu_centered(fb, engine, menu, game_started, video,
+                                       bindings,
                               theme_backdrop, games, music_player, ext_assets);
                 }
             } else {
@@ -7496,7 +7669,8 @@ int run_sdl(const Options& opt, Engine& engine,
                     noisemaker_keyboard.draw(fb, engine, 16, 114);
                 }
             } else if (menu_open(menu)) {
-                draw_menu(fb, engine, menu, game_started, video, bindings,
+                draw_menu_centered(fb, engine, menu, game_started, video,
+                                   bindings,
                           theme_backdrop, games, music_player, ext_assets);
             }
             }
@@ -7530,14 +7704,11 @@ int run_sdl(const Options& opt, Engine& engine,
             draw_input_lag_overlay(fb, engine, latched_interp_ms,
                                    latched_response_ms, tick_ms);
         }
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
-    defined(JILL_VITA)
         if (opt.debug || video.perf_overlay) {
             draw_debug_overlay(fb, engine, perf, music_player.mix_ms(),
                                music_player.mix_budget_ms());
         }
         const uint64_t perf_after_draw = SDL_GetPerformanceCounter();
-#endif
         const uint8_t* out_pal = palette;
         if (menu.screen == MenuScreen::Story && story.palette_ready) {
             out_pal = story.palette;
@@ -7549,10 +7720,7 @@ int run_sdl(const Options& opt, Engine& engine,
             convert_palette_mode(out_pal, mode_palette, video.color_mode);
             out_pal = mode_palette;
         }
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
-    defined(JILL_VITA)
         const uint64_t perf_present_start = SDL_GetPerformanceCounter();
-#endif
 #ifdef JILL_PSP
         // The PSP presenter scales the indexed frame straight into an RGB565
         // LUT: no 32-bit ARGB expansion pass and no per-pixel channel maths.
@@ -7618,8 +7786,6 @@ int run_sdl(const Options& opt, Engine& engine,
             }
         }
 #endif
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
-    defined(JILL_VITA)
         if (perf_timing) {
             perf.draw_ms = perf_ema(
                 perf.draw_ms,
@@ -7627,12 +7793,9 @@ int run_sdl(const Options& opt, Engine& engine,
                                     perf_draw_start) /
                     freq * 1000.0);
         }
-#endif
 #ifndef JILL_PSP
         screen->present(argb.data(), Framebuffer::W, Framebuffer::H);
 #endif
-#if defined(JILL_PS4) || defined(JILL_XBOX) || defined(JILL_PSP) || \
-    defined(JILL_VITA)
         if (perf_timing) {
             const uint64_t perf_now = SDL_GetPerformanceCounter();
             perf.present_ms = perf_ema(
@@ -7665,7 +7828,6 @@ int run_sdl(const Options& opt, Engine& engine,
                     static_cast<unsigned>(music_player.mix_budget_ms() + 0.5f));
             }
         }
-#endif
 
         if (SDL_GetTicks() - title_timer >= 500) {
             title_timer = SDL_GetTicks();
@@ -7789,14 +7951,19 @@ int run_sdl(const Options& opt, Engine& engine,
         ini.set_int("video", "resolution", video.resolution);
         ini.set_int("video", "high_fps", video.high_fps);
         ini.set_int("video", "splash", video.splash);
-        ini.set_bool("video", "interpolate", video.interpolate);
+        ini.set_int("video", "interpolation_pct", video.interp_pct);
+        ini.set_int("video", "interp_mode", video.interp_mode);
         ini.set_bool("video", "fps_counter", video.fps_counter);
         ini.set_bool("video", "input_lag", video.input_lag);
         ini.set_bool("video", "perf_overlay", video.perf_overlay);
         ini.set_int("video", "filter", video.filter);
         ini.set_int("video", "blur", video.blur);
+        ini.set_int("video", "ant_mode", video.playfield_zoom);
+        ini.set_int("video", "ant_sharpness", video.ant_sharpness);
         ini.set("video", "color_mode", color_mode_name(video.color_mode));
         ini.set_int("video", "scaler", video.scaler);
+        ini.set_int("video", "pixel_aspect", video.pixel_aspect);
+        ini.set_bool("video", "widescreen", video.widescreen);
         ini.set_bool("audio", "music", menu.music_on);
         ini.set_int("audio", "volume", menu.music_volume);
         ini.set_bool("audio", "sfx", menu.sfx_on);

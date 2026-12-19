@@ -477,8 +477,9 @@ no episode offsets are baked into the code.
   KNIGHT's decompiled draw path is partly mangled but the documented frame
   tables match observation; PAC's corridor probe follows the decompiled
   neighbour tests.
-* The DOOR panel frames at `0x88F4` / `0x88FC` and the BRIDGER erase tile
-  choice are read as `[inferred]`; see `docs/jill1-kind-handlers.md`.
+* The BRIDGER erase tile choice is read as `[inferred]`; see
+  `docs/jill1-kind-handlers.md`.  DOOR panels use the door's own tile shapes
+  (`0x0A1`/`0x0A2`) because the original's shape words are zero on disk.
 * `_crawl` treats spike/thorn tiles as walkable for enemies (the original
   treats them as holes, so walkers pace at the pit edge).  This is a
   deliberate port deviation; see `PROGRESS.md`.

@@ -14,6 +14,11 @@
 
 namespace {
 
+// Ant Mode / its sharpness are temporarily disabled: the menu rows are hidden
+// and the composite routine below is never entered.  Kept behind a constant so
+// it can be re-enabled without restoring the code.
+constexpr bool kAntModeEnabled = false;
+
 // Classic (original) HUD frame, matching the measured 320x190 layout in
 // docs/examples/classic-hud.hudlayout: a 16-px top strip, 8-px sides, a 12-px
 // bottom edge (plus a 2-px black seam), and a 10-px hint strip below.
@@ -23,18 +28,29 @@ constexpr int kClassicBorderBottom = 14;  // 176..190
 constexpr int kClassicHintH = 10;
 constexpr int kClassicFrameH = Framebuffer::H - kClassicHintH;  // 190
 constexpr int kClassicTop = kClassicBorderTop;                  // 16
-constexpr int kClassicPanelX = kClassicBorderX;
 constexpr int kClassicPanelY = kClassicTop;
 constexpr int kClassicPanelW = 64;
 constexpr int kClassicPanelH =
     kClassicFrameH - kClassicTop - kClassicBorderBottom;  // 160
 // Classic menu/HUD viewport: an 8-px patterned gap separates the 64-px left
-// status column from the playfield.
-constexpr int kClassicViewX = kClassicPanelX + kClassicPanelW + 8;  // 80
+// status column from the playfield.  The left panel and its 8-px border keep
+// their original position; only the playfield widens in widescreen (the right
+// border stays 8 px at the right edge).
+int classic_panel_x() { return kClassicBorderX; }
+int classic_divider_x() { return classic_panel_x() + kClassicPanelW; }
+int classic_view_x() { return classic_divider_x() + 8; }
 constexpr int kClassicViewY = kClassicTop;                     // 16
-constexpr int kClassicViewW = Framebuffer::W - kClassicViewX - kClassicBorderX;  // 232
+// Computed at call time: the framebuffer can be widened for widescreen mode.
+int classic_view_w() {
+    return Framebuffer::W - classic_view_x() - kClassicBorderX;
+}
+// Fixed-width UI art (classic HUD, level-title card) is authored for the
+// original 320-px frame.  In widescreen it is centre-blitted with black side
+// bars, so absolute positions need this horizontal shift.
+int ui_center_offset() {
+    return Framebuffer::W > 320 ? (Framebuffer::W - 320) / 2 : 0;
+}
 constexpr int kClassicViewH = kClassicPanelH;  // 160
-constexpr int kClassicDividerX = kClassicPanelX + kClassicPanelW;  // 72
 // The modern bar sits over the top of the frame.  Shift the playfield below it
 // instead of covering the topmost tile row (jill2 level 17's gem, jill3's
 // spikes in levels 4 and 12).
@@ -140,8 +156,12 @@ void classic_box(Framebuffer& fb, int x, int y, int w, int h, uint8_t accent) {
 
 // Body lines (everything after the title), word-wrapped at 48 characters so
 // long prose stays inside the frame.  The shipped pages already break at ~38.
-// A board's start music is the first `*name.ddt` / `*name.ark` CHECKPT string.
-// Later music CHECKPTs are section changes and are still handled when touched.
+// A board's start music is the `*name.ddt` / `*name.ark` CHECKPT whose p13 is
+// the level being played.  A multi-level board carries one such CHECKPT per
+// level (Jill 1's 1.jn1 has level 1=zeppelin and level 7=stealth, 6.jn1 has
+// 8=funky, 9=ominous, 10=it), so picking the first in object order starts the
+// wrong track for every level after the first.  The first music CHECKPT is
+// kept as a fallback for hubs and boards with a single level.
 bool is_music_name(const std::string& name) {
     if (name.size() < 5) {
         return false;
@@ -154,7 +174,8 @@ bool is_music_name(const std::string& name) {
     return ext == ".ddt" || ext == ".ark";
 }
 
-std::string first_board_music(const std::vector<BoardObject>& objects) {
+std::string board_music(const std::vector<BoardObject>& objects, int level) {
+    std::string first;
     for (const BoardObject& o : objects) {
         if (o.kind != 12 || o.text.empty() || o.text[0] != '*') {
             continue;
@@ -164,11 +185,21 @@ std::string first_board_music(const std::vector<BoardObject>& objects) {
                (name.back() == ' ' || name.back() == '\r')) {
             name.pop_back();
         }
-        if (is_music_name(name)) {
+        if (!is_music_name(name)) {
+            continue;
+        }
+        if (o.p13 == level) {
             return name;
         }
+        if (first.empty()) {
+            first = name;
+        }
     }
-    return std::string();
+    return first;
+}
+
+std::string first_board_music(const std::vector<BoardObject>& objects) {
+    return board_music(objects, -1);
 }
 
 std::vector<TextPage::Line> page_body(const TextPage& page) {
@@ -331,15 +362,6 @@ bool Engine::load_board(const std::string& name, std::string& err,
     } else {
         apply_gem_count(carried_gems);
     }
-    // Start the level on the track its first music CHECKPT names.  The
-    // original does not wait for the player to walk onto that trigger: board 1
-    // begins on zeppelin.ddt, the hub on funky.ddt, and so on.
-    music_request_ = first_board_music(objects_);
-    last_music_ = music_request_;
-    jill_paths::trace("board: %s objects=%u track=%s", board_name_.c_str(),
-                      static_cast<unsigned>(objects_.size()),
-                      music_request_.c_str());
-
     // Level id: an explicit override wins (demo tables), then a numeric board
     // name (Jill 2/3 store 0 in most headers), otherwise the header.
     int level = header_[0] | (header_[1] << 8);
@@ -356,6 +378,16 @@ bool Engine::load_board(const std::string& name, std::string& err,
         }
     }
     board_level_ = level;
+    // Start the level on the track named by its own music CHECKPT (p13 = level
+    // id), not the first one in the board.  The original does not wait for the
+    // player to walk onto that trigger: board 1 begins on zeppelin.ddt, the hub
+    // on funky.ddt, and so on.
+    music_request_ = board_music(objects_, level);
+    last_music_ = music_request_;
+    jill_paths::trace("board: %s objects=%u level=%d cp_state=%d track=%s",
+                      board_name_.c_str(),
+                      static_cast<unsigned>(objects_.size()), level,
+                      entrance_checkpoint_state(), music_request_.c_str());
     // The original gates map behaviour on a runtime flag.  The port stands in
     // with the hub board name plus a TINY (kind 23) player object, which is a
     // normal board record.  MAPDEMO is a demo watermark, not a map marker.
@@ -792,7 +824,11 @@ void Engine::tile_hook(int col, int row, int mode) {
         }
         return;
     }
-    if (id >= 0x198 && id <= 0x1A3) {  // water body / waterfall
+    // Lower waterfall corners animate 0x1A3..0x1A5; stopping the water-body
+    // range at 0x1A3 made contact flicker with the animation and retrigger the
+    // splash.  Include the whole animated group (0x1A6 is still water, which
+    // never animates and should not splash).
+    if (id >= 0x198 && id <= 0x1A5) {  // water body / waterfall
         // Base-game rule: the phoenix form cannot pass through a waterfall.
         // The option lets players keep the old splash-only behaviour.
         if (phoenix_water_death_ && objects_[0].kind == 56) {
@@ -804,8 +840,12 @@ void Engine::tile_hook(int col, int row, int mode) {
         // entry, not every 10 frames while wading; the previous tick's
         // contact is latched by player_update().
         const int form = objects_[0].kind;
-        if (form != 0x36 && form != 0x39 && !water_contact_prev_) {
+        if (form != 0x36 && form != 0x39 && !water_contact_prev_ &&
+            water_splash_cooldown_ == 0) {
             sound(2, 4);
+            // The contact latch alone still repeats when the player sits on a
+            // waterfall's right edge and contact flickers on/off each tick.
+            water_splash_cooldown_ = 10;
         }
         water_contact_ = true;
         return;
@@ -2829,10 +2869,13 @@ int Engine::rnd(int mod) {
 }
 
 int Engine::view_x() const {
+    if (view_ox_ >= 0) {
+        return view_ox_;
+    }
     if (force_full_view_) {
         return 0;
     }
-    return (hud_classic_ && !hud_hidden_) ? kClassicViewX : 0;
+    return (hud_classic_ && !hud_hidden_) ? classic_view_x() : 0;
 }
 
 int Engine::modern_hud_height() const {
@@ -2845,6 +2888,9 @@ int Engine::modern_hud_height() const {
 }
 
 int Engine::view_y() const {
+    if (view_oy_ >= 0) {
+        return view_oy_;
+    }
     if (force_full_view_) {
         return 0;
     }
@@ -2855,13 +2901,19 @@ int Engine::view_y() const {
 }
 
 int Engine::view_w() const {
+    if (view_ow_ > 0) {
+        return view_ow_;
+    }
     if (force_full_view_) {
         return Framebuffer::W;
     }
-    return (hud_classic_ && !hud_hidden_) ? kClassicViewW : Framebuffer::W;
+    return (hud_classic_ && !hud_hidden_) ? classic_view_w() : Framebuffer::W;
 }
 
 int Engine::view_h() const {
+    if (view_oh_ > 0) {
+        return view_oh_;
+    }
     if (force_full_view_) {
         return Framebuffer::H;
     }
@@ -2879,6 +2931,13 @@ int Engine::view_center_y() const {
     return view_h() / 2;
 }
 
+void Engine::clamp_camera() {
+    const int max_x = std::max(0, Board::kCols * 16 - view_w());
+    const int max_y = std::max(0, Board::kRows * 16 - view_h());
+    cam_x_ = std::max(0, std::min(max_x, cam_x_));
+    cam_y_ = std::max(0, std::min(max_y, cam_y_));
+}
+
 void Engine::follow_camera() {
     if (!has_player_) {
         return;
@@ -2893,13 +2952,20 @@ void Engine::follow_camera() {
         // zone.  View w/h are the scroll-window tile counts set by the view
         // mode (15 x 11 for normal play); the horizontal step is 8 px (4 for
         // the 4-px-wide TINY form) and the vertical step is the update result.
-        const int view_w = 15 * 16;
-        if (p.x < cam_x_ + 0x58) {
+        const int vw = view_w();
+        // Widescreen widens the dead zone with the view; the original 320-px
+        // path keeps its exact 15-tile / 0x58 / 0x68 constants so demos and
+        // normal play are unchanged.
+        const int scroll_w = vw <= 240 ? 15 * 16 : vw;
+        const int left_zone = vw <= 240 ? 0x58 : 0x58 * vw / 240;
+        const int right_zone = vw <= 240 ? 0x68 : 0x68 * vw / 240;
+        if (p.x < cam_x_ + left_zone) {
             if (cam_x_ >= 8) {
                 cam_x_ -= 8;
             }
-        } else if (p.x > cam_x_ + view_w - 0x68) {
-            const int limit = (Board::kCols - 15 - 1) * 16;
+        } else if (p.x > cam_x_ + scroll_w - right_zone) {
+            const int tiles = (scroll_w + 15) / 16 + 1;
+            const int limit = (Board::kCols - tiles - 1) * 16;
             if (cam_x_ < limit) {
                 cam_x_ += 8;
             }
@@ -2921,6 +2987,7 @@ void Engine::follow_camera() {
         } else if (cam_y_ < lo) {
             cam_y_ = lo;
         }
+        clamp_camera();
         return;
     }
     int tx = p.x + 8 - sim_center_x();
@@ -2958,9 +3025,13 @@ void Engine::follow_camera() {
     } else {
         cam_y_ += follow(ty, cam_y_, 24, 96);
     }
+    clamp_camera();
 }
 
 void Engine::render_at(Framebuffer& fb, int x, int y, bool with_hud) {
+    // Explicit camera for menu/splash/editor backdrops: these deliberately crop
+    // arbitrary board areas (e.g. the classic menu panel at 1808,864), so do
+    // not apply the gameplay camera clamp here.
     cam_x_ = x;
     cam_y_ = y;
     prev_cam_x_ = x;
@@ -2992,6 +3063,178 @@ void Engine::render_at(Framebuffer& fb, int x, int y, bool with_hud) {
     force_full_view_ = saved_full;
 }
 
+// Sample a wider world render into the playfield rect with full bilinear
+// filtering.  The camera was widened before the source was drawn, so the result
+// shows more of the level.  Sharpness is an unsharp mask applied AFTER bilinear
+// sampling (never a change of sampling weights): reducing the weights made
+// pixels pop between palette entries as the camera moved, which is the visible
+// horizontal/vertical shimmer.  The filter below is continuous in sub-pixel
+// phase, so edges get crisper without temporal aliasing.
+static void blit_antialiased(Framebuffer& dst, const Framebuffer& src,
+                             int dx, int dy, int dw, int dh, int sharpness,
+                             const uint8_t pal[768],
+                             const uint8_t lut[32768]) {
+    const int sw = src.w;
+    const int sh = src.h;
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) {
+        return;
+    }
+    const int sharp = std::max(0, std::min(100, sharpness));
+    // Sampling tables are recomputed only when the rect size changes, not per
+    // pixel/frame.  On slow targets this removes all float work from the blit.
+    static std::vector<int> tx0, tx1, twx, ty0, ty1, twy;
+    static int c_src_w = 0, c_src_h = 0, c_dst_w = 0, c_dst_h = 0;
+    auto build_axis = [](std::vector<int>& lo, std::vector<int>& hi,
+                         std::vector<int>& weight, int src_n, int dst_n) {
+        lo.resize(dst_n);
+        hi.resize(dst_n);
+        weight.resize(dst_n);
+        for (int d = 0; d < dst_n; ++d) {
+            const float f = ((static_cast<float>(d) + 0.5f) * src_n / dst_n)
+                            - 0.5f;
+            const int i0 = std::max(0, static_cast<int>(f));
+            lo[d] = i0;
+            hi[d] = std::min(i0 + 1, src_n - 1);
+            int w = static_cast<int>((f - i0) * 256.0f + 0.5f);
+            weight[d] = std::max(0, std::min(256, w));
+        }
+    };
+    if (sw != c_src_w || sh != c_src_h || dw != c_dst_w || dh != c_dst_h) {
+        build_axis(tx0, tx1, twx, sw, dw);
+        build_axis(ty0, ty1, twy, sh, dh);
+        c_src_w = sw; c_src_h = sh; c_dst_w = dw; c_dst_h = dh;
+    }
+    auto quant = [&](int r, int g, int b) {
+        return lut[((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)];
+    };
+    for (int y = 0; y < dh; ++y) {
+        const int y0 = ty0[static_cast<size_t>(y)];
+        const int y1 = ty1[static_cast<size_t>(y)];
+        const int wy = twy[static_cast<size_t>(y)];
+        for (int x = 0; x < dw; ++x) {
+            const int x0 = tx0[static_cast<size_t>(x)];
+            const int x1 = tx1[static_cast<size_t>(x)];
+            const int wx = twx[static_cast<size_t>(x)];
+            const uint8_t c00 = src.get(x0, y0);
+            const uint8_t c10 = src.get(x1, y0);
+            const uint8_t c01 = src.get(x0, y1);
+            const uint8_t c11 = src.get(x1, y1);
+            int r = pal[c00 * 3 + 0] * (256 - wx) / 256;
+            int g = pal[c00 * 3 + 1] * (256 - wx) / 256;
+            int b = pal[c00 * 3 + 2] * (256 - wx) / 256;
+            if (wx) {
+                r += pal[c10 * 3 + 0] * wx / 256;
+                g += pal[c10 * 3 + 1] * wx / 256;
+                b += pal[c10 * 3 + 2] * wx / 256;
+            }
+            const int r0 = r;
+            const int g0 = g;
+            const int b0 = b;
+            r = r0 * (256 - wy) / 256;
+            g = g0 * (256 - wy) / 256;
+            b = b0 * (256 - wy) / 256;
+            if (wy) {
+                int rl = pal[c01 * 3 + 0] * (256 - wx) / 256;
+                int gl = pal[c01 * 3 + 1] * (256 - wx) / 256;
+                int bl = pal[c01 * 3 + 2] * (256 - wx) / 256;
+                if (wx) {
+                    rl += pal[c11 * 3 + 0] * wx / 256;
+                    gl += pal[c11 * 3 + 1] * wx / 256;
+                    bl += pal[c11 * 3 + 2] * wx / 256;
+                }
+                r += rl * wy / 256;
+                g += gl * wy / 256;
+                b += bl * wy / 256;
+            }
+            if (sharp > 0) {
+                // Contrast gain around mid grey is independent of the sample
+                // phase, unlike an unsharp mask (whose 2x2 neighbourhood
+                // changes as the camera moves, producing shimmer).
+                const int gain = 100 + sharp;  // 100..200 percent
+                r = 128 + (r - 128) * gain / 100;
+                g = 128 + (g - 128) * gain / 100;
+                b = 128 + (b - 128) * gain / 100;
+                r = std::max(0, std::min(255, r));
+                g = std::max(0, std::min(255, g));
+                b = std::max(0, std::min(255, b));
+            }
+            dst.put(dx + x, dy + y, quant(r, g, b));
+        }
+    }
+}
+
+void Engine::set_display_palette(const uint8_t rgb[768]) {
+    if (std::memcmp(display_palette_, rgb, 768) == 0) {
+        return;
+    }
+    std::memcpy(display_palette_, rgb, 768);
+    for (int key = 0; key < 32768; ++key) {
+        const int r = ((key >> 10) & 31) << 3;
+        const int g = ((key >> 5) & 31) << 3;
+        const int b = (key & 31) << 3;
+        long long best = (1LL << 62);
+        int pick = 0;
+        for (int i = 0; i < 256; ++i) {
+            const long long dr = r - display_palette_[i * 3 + 0];
+            const long long dg = g - display_palette_[i * 3 + 1];
+            const long long db = b - display_palette_[i * 3 + 2];
+            const long long d = dr * dr + dg * dg + db * db;
+            if (d < best) {
+                best = d;
+                pick = i;
+            }
+        }
+        palette_lut_[key] = static_cast<uint8_t>(pick);
+    }
+    palette_lut_dirty_ = false;
+}
+
+void Engine::compose_zoomed_world(Framebuffer& fb) {
+    const int vx = view_x();
+    const int vy = view_y();
+    const int vw = view_w();
+    const int vh = view_h();
+    if (vw <= 0 || vh <= 0) {
+        return;
+    }
+    // At 70% the view covers 1/0.7 ~= 1.43x more board in each axis.
+    const int zw = std::min(Framebuffer::W * 2, vw * 100 / playfield_zoom_);
+    const int zh = std::min(Framebuffer::H * 2, vh * 100 / playfield_zoom_);
+    Framebuffer world;
+    world.resize(zw, zh);
+
+    const int saved_cam_x = cam_x_;
+    const int saved_cam_y = cam_y_;
+    // Keep the normal playfield centre fixed while widening the camera.
+    cam_x_ = std::max(0, std::min(
+        Board::kCols * 16 - zw, saved_cam_x + vw / 2 - zw / 2));
+    cam_y_ = std::max(0, std::min(
+        Board::kRows * 16 - zh, saved_cam_y + vh / 2 - zh / 2));
+    view_ox_ = 0;
+    view_oy_ = 0;
+    view_ow_ = zw;
+    view_oh_ = zh;
+    composing_zoomed_ = true;
+    suppress_ui_ = true;
+    const bool saved_skip_world = skip_world_;
+    skip_world_ = false;  // this is the one and only world render
+    render(world, false, 1.0f);
+    skip_world_ = saved_skip_world;
+    suppress_ui_ = false;
+    composing_zoomed_ = false;
+    view_ox_ = view_oy_ = view_ow_ = view_oh_ = -1;
+    cam_x_ = saved_cam_x;
+    cam_y_ = saved_cam_y;
+
+    if (palette_lut_dirty_) {
+        uint8_t fallback[768];
+        vga_default_palette(fallback);
+        set_display_palette(fallback);
+    }
+    blit_antialiased(fb, world, vx, vy, vw, vh, ant_sharpness_,
+                     display_palette_, palette_lut_);
+}
+
 void Engine::render(Framebuffer& fb, bool with_hud, float alpha) {
     float a = std::max(0.0f, std::min(1.0f, alpha));
     if (turtle_) {
@@ -3013,6 +3256,14 @@ void Engine::render(Framebuffer& fb, bool with_hud, float alpha) {
         };
         for (BoardObject& o : objects_) {
             saved.emplace_back(o.x, o.y);
+            // An ELEV car is locked to the 0x8A shaft tiles, which are copied
+            // down/up on the logic tick.  Sliding the 20x28 car (with its
+            // stalk) between ticks while the tiles snap makes its top detach
+            // from the shaft and the tiles appear to flicker.  Keep the car
+            // snapped to the same tick as its shaft.
+            if (o.kind == 61) {
+                continue;
+            }
             o.x = mix(o.prev_x, o.x);
             o.y = mix(o.prev_y, o.y);
         }
@@ -3041,6 +3292,7 @@ void Engine::render(Framebuffer& fb, bool with_hud, float alpha) {
     const int tile_shift = eye * (depth / 2 + stereo_convergence_);
     const int object_shift = eye * (depth + stereo_convergence_);
 
+    if (!skip_world_) {
     if (bg_ok) {
         if (bg_shift == 0) {
             fb.px = *bg;
@@ -3136,10 +3388,25 @@ void Engine::render(Framebuffer& fb, bool with_hud, float alpha) {
         }
     }
     cam_x_ = object_cam_x;
+    }  // !skip_world_
+
+    // At 100% Ant Mode is off: no offscreen render, no camera shift, no
+    // bilinear composite -- the original 1:1 world rendering path is used.
+    if (kAntModeEnabled && with_hud && !force_full_view_ &&
+        !composing_zoomed_ && playfield_zoom_ < 100) {
+        // compose_zoomed_world renders again with alpha 1; that nested render
+        // reuses interp_saved_ and would otherwise erase this frame's saved
+        // positions before the restore below (visible as drift at high fps).
+        const auto saved_positions = saved;
+        skip_world_ = true;  // avoid drawing the world twice this frame
+        compose_zoomed_world(fb);
+        skip_world_ = false;
+        saved = saved_positions;
+    }
 
     if (with_hud) {
         if (hud_classic_) {
-            render_hud_classic(fb);
+            render_hud_classic_centered(fb);
         } else {
             render_hud_modern(fb);
         }
@@ -3150,10 +3417,12 @@ void Engine::render(Framebuffer& fb, bool with_hud, float alpha) {
     // The bottom message is game UI, not HUD art, so it is drawn in both HUD
     // styles (and skipped only for the menu theme backdrops, which render with
     // with_hud=false and have no message anyway).
-    draw_bottom_msg(fb);
-    draw_caption(fb);
-    draw_message_box(fb);
-    draw_text_page(fb);
+    if (!suppress_ui_) {
+        draw_bottom_msg(fb);
+        draw_caption(fb);
+        draw_message_box(fb);
+        draw_text_page(fb);
+    }
 
     if (blend) {
         for (size_t i = 0; i < objects_.size() && i < saved.size(); ++i) {
@@ -3163,6 +3432,7 @@ void Engine::render(Framebuffer& fb, bool with_hud, float alpha) {
         cam_x_ = saved_cam_x;
         cam_y_ = saved_cam_y;
     }
+    clamp_camera();
 }
 
 // Palette-indexed external overlays (HUD panels, text-page art).  Transparent
@@ -3222,15 +3492,15 @@ void Engine::draw_classic_backdrop(Framebuffer& fb, const std::string& title,
                 fb.put(x, y, 0);
                 continue;
             }
-            const bool in_view = x >= kClassicViewX &&
-                                 x < kClassicViewX + kClassicViewW &&
+            const bool in_view = x >= classic_view_x() &&
+                                 x < classic_view_x() + classic_view_w() &&
                                  y >= kClassicViewY &&
                                  y < kClassicViewY + kClassicViewH;
             if (in_view) {
                 continue;
             }
             if (y < kClassicBorderTop) {
-                if (x < kClassicBorderX) {
+                if (x < classic_panel_x()) {
                     put(top_left, x, y, x, y);
                 } else if (x >= Framebuffer::W - kClassicBorderX) {
                     put(top_right, x, y, x - (Framebuffer::W -
@@ -3243,16 +3513,16 @@ void Engine::draw_classic_backdrop(Framebuffer& fb, const std::string& title,
             if (y >= kClassicFrameH - kClassicBorderBottom) {
                 if (y >= kClassicFrameH - 2) {
                     fb.put(x, y, 0);
-                } else if (x < kClassicBorderX) {
+                } else if (x < classic_panel_x()) {
                     put(bottom_left, x, y, x,
                         y - (kClassicFrameH - kClassicBorderBottom));
                 } else if (x >= Framebuffer::W - kClassicBorderX) {
                     put(bottom_right, x, y,
                         x - (Framebuffer::W - kClassicBorderX),
                         y - (kClassicFrameH - kClassicBorderBottom));
-                } else if (x >= kClassicDividerX &&
-                           x < kClassicDividerX + 16) {
-                    put(bottom_junction, x, y, x - kClassicDividerX,
+                } else if (x >= classic_divider_x() &&
+                           x < classic_divider_x() + 16) {
+                    put(bottom_junction, x, y, x - classic_divider_x(),
                         y - (kClassicFrameH - kClassicBorderBottom));
                 } else {
                     put(bottom_edge, x, y, x,
@@ -3262,7 +3532,7 @@ void Engine::draw_classic_backdrop(Framebuffer& fb, const std::string& title,
             }
             const int row = (y - kClassicBorderTop) / 16;
             const int sy = (y - kClassicBorderTop) % 16;
-            if (x < kClassicBorderX) {
+            if (x < classic_panel_x()) {
                 if (y >= 80 && y < 96) {
                     put(edge_band, x, y, x, y - 80);
                 } else {
@@ -3281,18 +3551,18 @@ void Engine::draw_classic_backdrop(Framebuffer& fb, const std::string& title,
                     x - (Framebuffer::W - kClassicBorderX), sy);
                 continue;
             }
-            if (x >= kClassicDividerX && x < kClassicViewX) {
+            if (x >= classic_divider_x() && x < classic_view_x()) {
                 if (y >= 80 && y < 96) {
-                    put(band_end, x, y, x - kClassicDividerX, y - 80);
+                    put(band_end, x, y, x - classic_divider_x(), y - 80);
                 } else {
                     put(row % 2 == 0 ? edge_a : edge_b, x, y,
-                        x - kClassicDividerX, sy);
+                        x - classic_divider_x(), sy);
                 }
                 continue;
             }
-            if (x < kClassicViewX) {
+            if (x < classic_view_x()) {
                 if (y >= 80 && y < 96) {
-                    put(band, x, y, x - kClassicBorderX, y - 80);
+                    put(band, x, y, x - classic_panel_x(), y - 80);
                 } else {
                     put(fill, x, y, x, y);
                 }
@@ -3303,27 +3573,27 @@ void Engine::draw_classic_backdrop(Framebuffer& fb, const std::string& title,
 
     // The top/bottom strips have a junction tile at the panel/view divider.
     for (int y = 0; y < kClassicBorderTop; ++y) {
-        for (int x = kClassicDividerX; x < kClassicDividerX + 16; ++x) {
-            put(top_junction, x, y, x - kClassicDividerX, y);
+        for (int x = classic_divider_x(); x < classic_divider_x() + 16; ++x) {
+            put(top_junction, x, y, x - classic_divider_x(), y);
         }
     }
     const int bottom_top = kClassicFrameH - kClassicBorderBottom;  // 176
     for (int y = bottom_top; y < kClassicFrameH - 2; ++y) {
-        for (int x = kClassicDividerX; x < kClassicDividerX + 16; ++x) {
-            put(bottom_junction, x, y, x - kClassicDividerX,
+        for (int x = classic_divider_x(); x < classic_divider_x() + 16; ++x) {
+            put(bottom_junction, x, y, x - classic_divider_x(),
                 y - bottom_top);
         }
     }
 
     int adv = 8;
     int bank = 1;
-    if (static_cast<int>(title.size()) * adv > kClassicViewW - 10) {
+    if (static_cast<int>(title.size()) * adv > classic_view_w() - 10) {
         adv = 6;
         bank = 2;
     }
     const int tw = static_cast<int>(title.size()) * adv;
-    const int tx = kClassicViewX + (kClassicViewW - tw) / 2;
-    const int clean_x = std::max(kClassicViewX + 2, tx);
+    const int tx = classic_view_x() + (classic_view_w() - tw) / 2;
+    const int clean_x = std::max(classic_view_x() + 2, tx);
     if (adv == 8) {
         draw_text_font(fb, clean_x, 4, label, bank, adv, title.c_str());
     } else {
@@ -3395,12 +3665,20 @@ void Engine::classic_panel_box(Framebuffer& fb, int x, int y, int w, int h,
     }
 }
 
+void Engine::render_hud_classic_centered(Framebuffer& fb) {
+    // The classic HUD geometry now follows Framebuffer::W: the 64-px status
+    // panel sits at the left edge, the right border stays 8 px at the far
+    // right, and the top/bottom frame rows repeat across the whole width.  So
+    // render straight into the wide frame instead of centre-blitting 320 px.
+    render_hud_classic(fb);
+}
+
 void Engine::render_hud_classic(Framebuffer& fb) {
     if (hud_hidden_) {
         return;
     }
     const uint8_t label = static_cast<uint8_t>(hud_text_);
-    const int px = kClassicPanelX;
+    const int px = classic_panel_x();
     const int py = kClassicPanelY;
     const int hp = std::max(0, std::min(8, health()));
     // Damage flash: the original swaps the panel fill to colour 4 for a beat.
@@ -3536,9 +3814,9 @@ void Engine::render_hud_classic(Framebuffer& fb) {
 // live parts.  Reserved part names drive the live values; everything else is
 // drawn as authored.
 void Engine::draw_hud_layout(Framebuffer& fb, const HudLayout& layout) {
-    int vx = kClassicViewX;
+    int vx = classic_view_x();
     int vy = kClassicViewY;
-    int vw = kClassicViewW;
+    int vw = classic_view_w();
     int vh = kClassicViewH;
     for (const HudLayoutPart& part : layout.parts) {
         if (part.kind == "rect" && part.name == "view") {
@@ -3901,7 +4179,7 @@ void Engine::draw_minimap(Framebuffer& fb) {
             uint8_t col = (tiles_.at(id).flags & 1) ? 1 : 7;
             if (id >= 0x186 && id <= 0x18B) {
                 col = 12;  // lava
-            } else if (id >= 0x190 && id <= 0x1A3) {
+            } else if (id >= 0x190 && id <= 0x1A5) {
                 col = 9;   // water
             } else if (id == 0xA6 || id == 0x141 || id == 0x142 ||
                        id == 0x155 || id == 0x156) {
@@ -5198,6 +5476,60 @@ void Engine::draw_object(int i, Framebuffer& fb) {
             if (design_mode_) {
                 draw_shape(fb, 0x0E05, x + 4, y + 0x0C, true);
             }
+            if (o.state <= 0 || o.state > 0x10) {
+                return;
+            }
+            {
+                const int col = o.x >> 4;
+                const int row = o.y >> 4;
+
+                // Same resolution as render()'s shape_for(): pack override
+                // first, then the tile's original (base) shape.
+                auto door_shape = [&](uint16_t tile_id) -> uint16_t {
+                    uint16_t sh = tiles_.at(tile_id).shape;
+                    if (ext_visuals_) {
+                        const int entry = (sh >> 8) & 0x3F;
+                        const int index = sh & 0xFF;
+                        if (!ext_visuals_->shape((entry << 8) | index)) {
+                            const uint16_t base = tiles_.base_shape(tile_id);
+                            const int be = (base >> 8) & 0x3F;
+                            const int bi = base & 0xFF;
+                            if (ext_visuals_->shape((be << 8) | bi)) {
+                                sh = base;
+                            }
+                        }
+                    }
+                    return sh;
+                };
+                // 22AB:140B: re-lay a map cell.  Drawn after the panels, this
+                // makes them disappear behind wall/floor tiles (correct z).
+                auto redraw = [&](int cc, int rr) {
+                    if (cc < 0 || cc >= Board::kCols || rr < 0 ||
+                        rr >= Board::kRows) {
+                        return;
+                    }
+                    const uint16_t id = map_[cc * Board::kRows + rr] & 0x3FFF;
+                    draw_shape(fb, door_shape(id),
+                               cc * 16 - cam_x_ + view_x(),
+                               rr * 16 - cam_y_ + view_y(), true);
+                };
+
+                // 1644:3a00: repaint the two door cells (now the donor tiles
+                // written by trig_object) before the panels.
+                redraw(col, row);
+                redraw(col, row + 1);
+
+                // DOORT 0x0A1 is the top panel (slides up), DOORB 0x0A2 is
+                // the bottom panel (slides down); the original read these
+                // from DGROUP:0x88F4/0x88FC, which were zero on disk.
+                draw_shape(fb, door_shape(0x0A1), x, y - o.state, true);
+                draw_shape(fb, door_shape(0x0A2), x, y + o.state + 0x10, true);
+
+                // 1644:3a00: refresh the next scenery rows LAST so the panels
+                // are covered by the tile above/below as they slide away.
+                redraw(col, row - 1);
+                redraw(col, row + 2);
+            }
             return;
 
         case 25:  // FALLDOOR (1644:3da3)
@@ -6104,6 +6436,8 @@ void Engine::capture_level_snapshot() {
     level_spawn_y_ = spawn_y_;
     checkpoint_snapshot_valid_ = false;
     pending_respawn_reset_ = false;
+    pending_snapshot_kind_ = 0;
+    pending_keep_score_ = true;
 }
 
 void Engine::capture_checkpoint_snapshot() {
@@ -6160,23 +6494,17 @@ void Engine::apply_pending_respawn_reset() {
     }
     pending_respawn_reset_ = false;
     const Board* snap = nullptr;
-    if (respawn_mode_ == 1) {
-        if (level_snapshot_valid_) {
-            snap = &level_snapshot_;
-        }
-    } else if (respawn_mode_ == 0) {
-        if (checkpoint_snapshot_valid_) {
-            snap = &checkpoint_snapshot_;
-        } else if (level_snapshot_valid_) {
-            snap = &level_snapshot_;
-        }
+    if (pending_snapshot_kind_ == 1 && checkpoint_snapshot_valid_) {
+        snap = &checkpoint_snapshot_;
+    } else if (level_snapshot_valid_) {
+        snap = &level_snapshot_;
     }
     if (!snap || snap->objects.empty()) {
         return;
     }
-    // Score is the one header field that always survives death.  Everything
-    // else (health, inventory, gems) returns to the registered snapshot, which
-    // keeps a spent key/gem and the door it opened consistent.
+    // A full level reset restores the score copy taken at level entry, so
+    // points earned inside the level are lost (original 26F4:04c7).  A soft
+    // respawn never enters this function, so its live score is kept.
     const std::array<uint8_t, 4> score = {
         header_[0x26], header_[0x27], header_[0x28], header_[0x29]};
     map_ = snap->map;
@@ -6185,10 +6513,12 @@ void Engine::apply_pending_respawn_reset() {
     }
     objects_ = snap->objects;
     header_ = snap->header;
-    header_[0x26] = score[0];
-    header_[0x27] = score[1];
-    header_[0x28] = score[2];
-    header_[0x29] = score[3];
+    if (pending_keep_score_) {
+        header_[0x26] = score[0];
+        header_[0x27] = score[1];
+        header_[0x28] = score[2];
+        header_[0x29] = score[3];
+    }
     sync_gems_from_header();
     for (BoardObject& o : objects_) {
         o.flags &= ~0xC000;
@@ -6203,24 +6533,48 @@ void Engine::apply_pending_respawn_reset() {
     place_player_after_respawn();
 }
 
+// 26F4:037d: first CHECKPT (kind 12) whose p13 equals the live level id.
+int Engine::entrance_checkpoint_state() const {
+    const int level = level_id();
+    for (size_t i = 1; i < objects_.size(); ++i) {
+        const BoardObject& o = objects_[static_cast<size_t>(i)];
+        if (o.kind == 12 && o.p13 == level) {
+            return o.state;
+        }
+    }
+    return -1;
+}
+
 void Engine::respawn() {
-    // Pick the respawn point for the configured mode.  The board reset itself
-    // is deferred to the next update pass (see apply_pending_respawn_reset).
-    if (respawn_mode_ == 0) {
-        if (checkpoint_snapshot_valid_) {
-            spawn_x_ = checkpoint_spawn_x_;
-            spawn_y_ = checkpoint_spawn_y_;
-            pending_respawn_reset_ = true;
-        } else if (level_snapshot_valid_) {
+    // The original death handler calls 26F4:04c7, which reloads the stashed
+    // board only when the entrance CHECKPT's state byte is 1 (Jill 1 levels 8
+    // and 10); state 0 (level 9, "The Phoenix Maze") keeps the live board, so
+    // dead enemies and collected items stay that way.  The board reset itself
+    // is deferred to the next update pass (apply_pending_respawn_reset).
+    const int cp_state = entrance_checkpoint_state();
+    if (respawn_mode_ == 2) {
+        // Explicit "no reset": keep the live board.
+    } else if (respawn_mode_ == 1 || cp_state == 1) {
+        // Forced level reset, or the default CHECKPT state-1 reset.
+        if (level_snapshot_valid_) {
             spawn_x_ = level_spawn_x_;
             spawn_y_ = level_spawn_y_;
+            pending_snapshot_kind_ = 0;
+            pending_keep_score_ = false;
             pending_respawn_reset_ = true;
         }
-    } else if (respawn_mode_ == 1 && level_snapshot_valid_) {
-        spawn_x_ = level_spawn_x_;
-        spawn_y_ = level_spawn_y_;
+    } else if (cp_state < 0 && checkpoint_snapshot_valid_) {
+        // No entrance CHECKPT (modded board): keep the old fallback reset.
+        spawn_x_ = checkpoint_spawn_x_;
+        spawn_y_ = checkpoint_spawn_y_;
+        pending_snapshot_kind_ = 1;
+        pending_keep_score_ = true;
         pending_respawn_reset_ = true;
     }
+    // cp_state 0 (or any other non-1 state): soft respawn at the existing
+    // spawn point with no pending reset, so the live world is untouched.
+    jill_paths::trace("respawn: mode=%d cp_state=%d reset=%d", respawn_mode_,
+                      cp_state, pending_respawn_reset_ ? 1 : 0);
     place_player_after_respawn();
 }
 
@@ -6565,6 +6919,15 @@ void Engine::process_pending_warp() {
     header_[0x27] = saved_score[1];
     header_[0x28] = saved_score[2];
     header_[0x29] = saved_score[3];
+    // Original FUN_22ab_1531: gems banked on the world map are NOT available
+    // inside a level.  Entering one starts with an empty gem inventory, so the
+    // level's own gem doors must be opened with gems found in that level.
+    // Gems carried OUT of a finished level are applied above by the '!' path.
+    // Recorded macros keep their shipped per-board inventory for determinism.
+    if (c != '!' && !map_mode_ && !macro_playing_) {
+        jill_paths::trace("warp: level entry clears %d map gems", gems_);
+        apply_gem_count(0);
+    }
     int active_level = level;
     int caption_level = active_level;
     if (c == '!') {
@@ -6970,8 +7333,9 @@ bool Engine::load_game(int slot, std::string& err) {
     }
     // Restart the level's start track.  A save can be made anywhere on the
     // board, so waiting for the player to touch the `*track.ddt` checkpoint
-    // would leave the previous (menu/level) track playing.
-    music_request_ = first_board_music(objects_);
+    // would leave the previous (menu/level) track playing.  Select by level id
+    // so a multi-level board (6.jn1, 1.jn1) starts the right song.
+    music_request_ = board_music(objects_, level_id());
     last_music_ = music_request_;
     jill_paths::trace("save load: board=%s track=%s hub=%d", board_name_.c_str(),
                       music_request_.c_str(), hub_valid_ ? 1 : 0);

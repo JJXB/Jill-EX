@@ -50,6 +50,9 @@ void Engine::player_update(int i) {
     // tile_hook(); tile_touch() sets it again when the feet touch water.
     water_contact_prev_ = water_contact_;
     water_contact_ = false;
+    if (water_splash_cooldown_ > 0) {
+        --water_splash_cooldown_;
+    }
 
     // Finishing a climb: hold the body still on the ledge and let the render
     // pass animate the pull-up.  Input is ignored for these few frames.

@@ -32,7 +32,7 @@ run.cmd [options]
 | `--data DIR` | Override the manifest asset directory |
 | `--board NAME` | Board name without extension (default: game start) |
 | `--palette FILE` | Optional raw 768-byte VGA palette |
-| `--menu-theme N` | `0` = port backdrop, `N` = N-th game's intro board |
+| `--menu-theme N` | `0` = port backdrop, `1` = Jill of the Jungle (default), `N` = N-th game's intro board |
 | `--splash N` | Start-up splash: `-1` auto (current game), `0` off, `N` = game `N` |
 | `--no-splash` | Disable the start-up splash sequence |
 
@@ -46,7 +46,12 @@ run.cmd [options]
 | `--filter NAME` | `0`/none, `1`/smooth, `2`/crt, `3`/crt-crisp, `4`/crt-blurry |
 | `--blur N` | smooth/CRT blur amount, 0..100 (default 35) |
 | `--color-mode M` | `0`/vga (default), `1`/ega, `2`/cga |
-| `--scaler M` | `0`/integer, `1`/fractional nearest, `2`/vertical bilinear, `3`/full bilinear |
+| `--interpolation N` | smoothing strength 0..100 (0 snap, 100 full; default 100) |
+| `--interp-mode M` | 0 linear, 1 smoothstep, 2 ease-out |
+| `--ant-mode N`, `--ant-sharpness N` | Accepted for compatibility but temporarily disabled: no menu rows and no effect on rendering |
+| `--scaler M` | `0`/integer, `1`/fractional nearest, `2`/vertical bilinear, `3`/full bilinear, `4`/fill |
+| `--pixel-aspect M` | `dos`/`4:3`/`1` (default) = DOS 320x200 pixels shown at 4:3 (1.2x tall rows); `square`/`0` = square pixels |
+| `--widescreen` | Widen the game view to 27 tiles (432 px; 30/480 px on Vita) with black side bars for fixed UI — more of the level is visible, no stretching |
 | `--fullscreen` | Exclusive fullscreen |
 | `--windowed` | Windowed (default) |
 | `--borderless` | Borderless fullscreen |
@@ -80,7 +85,7 @@ run.cmd [options]
 | `--fast-dialogs` | Four characters per tick for captions/pages |
 | `--air-jump-buffer` | Keep the original hold-jump-through-a-fall buffer |
 | `--center-fish-shot` | Centre the fish form's shot vertically |
-| `--respawn N` | Death reset: `0` checkpoint (default), `1` level start, `2` none |
+| `--respawn N` | Death reset: `0` follow the CHECKPT state byte (default; `1` = full level reset, `0` = soft respawn keeping the live board), `1` always reset to level start, `2` none |
 | `--no-phoenix-water-death` | Phoenix passes waterfalls (splash only) instead of dying |
 | `--throw-from-vines` | Allow throwing weapons while climbing vines/ladders |
 | `--no-animated-water` | Freeze the four-frame water tiles (`[gameplay] animated_water = 0`) |

@@ -31,12 +31,18 @@ struct Options {
     int level = -1;             // --level N: headless header level id override
     int scale = 3;              // windowed integer scale (1..6)
     int scaler = 0;             // 0 integer, 1 fractional, 2 vertical, 3 bilinear
+    int pixel_aspect = 1;       // 1 DOS 4:3 (non-square pixels), 0 square
+    bool widescreen = false;    // --widescreen: wider game view, more tiles
     int high_fps = 60;          // presentation rate: 0 = 18.2 Hz, else 60..144
-    bool interpolate = true;    // --no-interpolate: no high-fps smoothing
+    bool interpolate = true;    // legacy toggle; follows interpolation_pct
+    int interp_pct = 100;       // --interpolation N: 0 snap, 100 full smoothing
+    int interp_mode = 0;        // --interp-mode M: 0 linear, 1 smoothstep, 2 ease-out
     bool fps_counter = false;   // VIDEO menu: frame-rate counter overlay
     int filter = 0;             // 0 none, 1 smooth, 2 CRT, 3 CRT crisp, 4 CRT blurry
     int blur = 35;              // --blur N: smooth/CRT blur amount, 0..100
     int color_mode = 0;         // --color-mode: 0 VGA, 1 EGA, 2 CGA
+    int playfield_zoom = 100;   // --playfield-zoom/--ant-mode N: 75..100 percent
+    int ant_sharpness = 0;      // --ant-sharpness N: 0..100 bilinear sharpness
     std::string renderer = "auto";  // PS4 display: auto, gl or sdl
     bool debug = false;         // PS4 only: FPS/profiler overlay (--debug)
     // PS4 diagnostic: leave straight after the main loop, before any teardown.
@@ -92,7 +98,7 @@ struct Options {
     bool hud_portrait = true;   // --no-portrait: hide the dialog portrait
     bool invincible = false;    // --invincible: debug no-damage mode
     int super_jump = 0;         // --super-jump N: cheat, minimum feather count (0..15)
-    int menu_theme = 0;         // --menu-theme N: 0 plain, N = games[N-1] intro board
+    int menu_theme = 1;         // --menu-theme N: 0 plain, 1 = Jill of the Jungle, N = games[N-1] intro board
     int splash = -1;            // --splash N: -1 auto, 0 off, N = games[N-1]
     int save_slot = -1;         // --save N: headless debug, write save slot N
     int load_slot = -1;         // --load N: load save slot N before running

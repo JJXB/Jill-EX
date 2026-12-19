@@ -178,6 +178,24 @@ public:
     // editor, whose playtest has to line its camera up with the in-game view).
     int board_view_w() const { return view_w(); }
     int board_view_h() const { return view_h(); }
+    // "Ant Mode" zoom, 75..100 percent.  Below 100 the world camera is widened
+    // so more of the level is visible; the HUD and simulation stay at 1:1.
+    // Keep the camera rectangle inside the 128x64 tile board.
+    void clamp_camera();
+    void set_playfield_zoom(int percent) {
+        playfield_zoom_ = std::max(75, std::min(100, percent));
+    }
+    int playfield_zoom() const { return playfield_zoom_; }
+    // Sharpness of the always-bilinear playfield composite: 0 = softest,
+    // 100 = effectively nearest.  The playfield no longer has a scaler choice.
+    void set_ant_sharpness(int value) {
+        ant_sharpness_ = std::max(0, std::min(100, value));
+    }
+    int ant_sharpness() const { return ant_sharpness_; }
+    // DAC used to quantise bilinear blends back to a palette index.
+    void set_display_palette(const uint8_t rgb[768]);
+    // Draws a wider world view offscreen and composites it into the playfield.
+    void compose_zoomed_world(Framebuffer& fb);
     // Damage feedback: red panel flash (original, default on) and an optional
     // red Jill sprite stipple (default off).
     void set_hud_damage_flash(bool on) { hud_damage_flash_ = on; }
@@ -261,9 +279,10 @@ public:
     // Enhancement: centre the fish form's shot vertically on the player.
     void set_center_fish_shot(bool on) { center_fish_shot_ = on; }
     bool center_fish_shot() const { return center_fish_shot_; }
-    // Death respawn behaviour.  0 = reset the level to the status registered
-    // on the last checkpoint, 1 = reset to the level start, 2 = keep the live
-    // level state (no reset).  The default mirrors the base game.
+    // Death respawn behaviour.  0 = follow the level entrance CHECKPT's state
+    // byte (original 26F4:04c7: 1 = reload the stashed level, 0 = respawn in
+    // place keeping the live board), 1 = always reset to level start,
+    // 2 = never reset.  The default mirrors the base game.
     void set_respawn_mode(int mode) {
         respawn_mode_ = (mode < 0) ? 0 : (mode > 2 ? 2 : mode);
     }
@@ -489,6 +508,9 @@ public:
     void apply_gem_count(int n);
     void player_kill(int amount, int dir);
     void respawn();
+    // State byte (+0x0D) of the first CHECKPT whose p13 is the active level id;
+    // mirrors 26F4:037d.  Returns -1 when the board has no entrance CHECKPT.
+    int entrance_checkpoint_state() const;
     // Snapshot the live board so death can reset the level state (map,
     // objects and header).  Called at board load and when a CHECKPT is hit.
     void capture_level_snapshot();
@@ -599,6 +621,7 @@ private:
     void draw_text_page(Framebuffer& fb);         // VCL page viewer
     void draw_frame(Framebuffer& fb, int x, int y, int w, int h);
     void render_hud_classic(Framebuffer& fb);  // original 64x84 panel
+    void render_hud_classic_centered(Framebuffer& fb);  // widescreen version
     // Draw one external `.hudlayout` (frame tiles + live parts).
     void draw_hud_layout(Framebuffer& fb, const HudLayout& layout);
     void render_hud_modern(Framebuffer& fb);   // single top-of-screen bar
@@ -664,11 +687,27 @@ private:
     // cooldown frame while wading.  `prev` is the previous tick's contact.
     bool water_contact_ = false;
     bool water_contact_prev_ = false;
+    // Edge guard: standing on a waterfall's right edge can alternate contact
+    // every tick, so a short cooldown backs up the once-per-entry latch.
+    int water_splash_cooldown_ = 0;
     uint32_t rng_ = 0x3039;  // Turbo C rand() LCG (2CA6:0004/0015), demo seed 12345
     bool hud_classic_ = false;
     // render_at() draws menu/splash/ending backdrops that must use the whole
     // 320x200 frame, regardless of the selected in-game HUD layout.
     bool force_full_view_ = false;
+    int playfield_zoom_ = 100;
+    int ant_sharpness_ = 0;
+    uint8_t display_palette_[768] = {};
+    uint8_t palette_lut_[32768] = {};
+    bool palette_lut_dirty_ = true;
+    // Temporary view override used only by the zoomed-world offscreen pass.
+    int view_ox_ = -1;
+    int view_oy_ = -1;
+    int view_ow_ = -1;
+    int view_oh_ = -1;
+    bool composing_zoomed_ = false;
+    bool skip_world_ = false;
+    bool suppress_ui_ = false;
     bool hud_hidden_ = false;
     bool hud_damage_flash_ = true;
     bool jill_damage_flash_ = false;
@@ -689,13 +728,13 @@ private:
     int suit_colour_ = -1;
     int suit_vibrant_ = -1;
     int super_jump_ = 0;
-    int menu_theme_ = 0;
+    int menu_theme_ = 1;  // 1 = Jill of the Jungle intro-board backdrop
     bool air_jump_buffer_ = false;  // enhancement: hold jump through a fall
     bool minimap_ = false;          // enhancement: board overview overlay
     bool classic_camera_ = true;    // original edge-triggered scrolling camera
     bool animated_water_ = true;    // enhancement: 4-frame water tile cycle
     bool center_fish_shot_ = false; // enhancement: centre the fish shot
-    int respawn_mode_ = 0;          // 0 checkpoint, 1 level start, 2 none
+    int respawn_mode_ = 0;          // 0 CHECKPT state, 1 level start, 2 none
     bool phoenix_water_death_ = true; // phoenix dies on waterfall tiles
     bool throw_from_vines_ = false;   // enhancement: throw while climbing
     // Board snapshots used by the respawn setting.  `level_snapshot_` is taken
@@ -709,6 +748,8 @@ private:
     int checkpoint_spawn_x_ = 0;
     int checkpoint_spawn_y_ = 0;
     bool pending_respawn_reset_ = false;
+    int pending_snapshot_kind_ = 0;   // 0 = level_snapshot_, 1 = checkpoint_snapshot_
+    bool pending_keep_score_ = true;  // false = restore header score from the snapshot
     // Jill Select: source and target player colour tables (16 x palette index).
     std::array<uint8_t, 16> player_base_xlate_{};
     std::array<uint8_t, 16> player_raw_xlate_{};

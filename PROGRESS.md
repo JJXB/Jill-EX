@@ -1,5 +1,172 @@
 # Progress
 
+## 2026-12-19 — Map gems, elevator alignment, widescreen classic HUD
+
+* Entering a level now starts with an empty gem inventory (original
+  `FUN_22ab_1531`): map-banked gems are no longer copied into sub-levels, so
+  Jill 1 level 12's seven gem doors must all be opened with gems found in that
+  level. Gems carried out of a finished level still go back to the map via the
+  `!` path, and macro playback keeps its shipped per-board inventory.
+* The ELEV car (kind 61) is excluded from render interpolation so it stays
+  snapped to the 0x8A shaft tiles that change on the logic tick — the car's top
+  no longer slides out of alignment with the shaft between ticks (the same fix
+  Xargon-EX applied to its elevators).
+* Widescreen's classic HUD now renders directly into the wide frame: the 64-px
+  status panel keeps its size but sits at the left edge, the playfield spans the
+  remaining width, the right border stays 8 px at the far edge, and the top and
+  bottom frame rows repeat across the whole width. Verified in a 432x200 dump.
+  Added a per-frame guard that re-applies video geometry if `Framebuffer::W`,
+  the live framebuffer buffer or the ARGB buffer ever disagree with the VIDEO >
+  WIDESCREEN setting.  This fixes a menu-toggle case where the window was
+  432 px wide but `fb`/`argb` were still 320 px, leaving the last 112 columns
+  black (the right HUD column appeared short of the window edge).
+* Restored the classic HUD's 8-px left border in widescreen: the status panel
+  stays at its original x=8, so its leftmost column is not clipped.  Only the
+  playfield widens; the right border remains at the far-right edge.
+* Default menu theme is now Jill of the Jungle (`menu_theme = 1` in `jill.ini`
+  and in the code defaults) instead of the plain port backdrop.  Theme 0
+  remains selectable via `--menu-theme 0` / `[gameplay] menu_theme`.
+* Water splash sound no longer loops at a waterfall's right edge: the
+  once-per-entry contact latch is backed by a 10-tick cooldown, so flickering
+  contact at a tile boundary cannot retrigger `sound(2,4)` every tick.  The
+  root cause for WATERRD tiles was the water-body range stopping at 0x1A3:
+  those lower-right tiles animate 0x1A3..0x1A5, so contact vanished on 2 of
+  every 3 frames and the latch kept resetting.  Water contact now covers the
+  full animated group (0x198..0x1A5), matching the minimap water colouring.
+* Fixed maker mouse alignment: the SDL `window_to_frame` / `touch_to_frame`
+  mappers now use the live frame size (432 in widescreen) instead of a
+  hardcoded 320x200.  The JILL MAKER Esc menu is centred in the live frame and
+  its height now fits the rows on the current page instead of always 190 px.
+* Fixed the Xbox build: the maker's load picker compared two `jill_fs::path`
+  objects with `!=`, which NXDK's path type does not implement; compare their
+  `.string()` values instead.  The XBE and install bundle now build.
+* The PERF overlay is now available on every build.  Previously the perf
+  stats, timing and overlay were compiled only for PS4/Xbox/PSP/Vita; desktop
+  and Android now collect and draw them too when `--perf-overlay` / HUD > PERF
+  is enabled (consoles still log the periodic perf line unconditionally).
+
+## 2026-12-19 — Display sync, doors, titlebar, music and respawn
+
+* Synced Xargon-EX's DOS 4:3 pixel fix and widescreen mode: `compute_fit()` now
+  takes a pixel aspect (1.2 for DOS 320x200), `Screen::set_pixel_aspect()` is
+  wired through the SDL backend, `Framebuffer::W` is a runtime width (set via
+  `set_width()`), and new VIDEO rows / `--pixel-aspect` / `--widescreen` /
+  `[video]` keys control them. Front-end menus, the classic HUD, in-game menus
+  and the hiscore prompt are centre-blitted with black side bars in widescreen;
+  the camera dead zone widens with the view while the 320-px path is unchanged.
+* Red key doors now split open vertically as in `1644:3a00`: DOORT (`0x0A1`)
+  slides up and DOORB (`0x0A2`) slides down one pixel per tick, with the two
+  door cells repainted before them and rows `row-1`/`row+2` after them so the
+  panels slide behind wall/floor tiles (Xargon-EX's `msg_door` pattern).
+* The window titlebar now carries a `[built __DATE__ __TIME__]` stamp. It is
+  applied centrally in `ScreenSDL::set_title`, so the 500-ms runtime status
+  title keeps it too.
+* Fixed level music selection: a board's start track now comes from the music
+  CHECKPT whose `p13` matches the level id (falling back to the first), instead
+  of always the first in object order. Verified headlessly: 1.jn1 level 7 =
+  `stealth.ddt`, 6.jn1 levels 8/9/10 = `funky`/`ominous`/`it`, 9.jn1 levels
+  11/12 = `jupiter`/`stealth`.
+* Respawn now follows the entrance CHECKPT's state byte by default (original
+  `26F4:04c7`): state 1 = full level reset restoring the level-entry score,
+  state 0 = soft respawn keeping the live board (Jill 1 level 9's backtracking
+  shortcut). `--respawn 1/2` still force reset/no-reset. Verified `cp_state`
+  1/0/1 for levels 8/9/10.
+
+## 2026-12-17 — Ant Mode temporarily disabled
+
+* Ant Mode and Ant Sharpness no longer appear in VIDEO and are gated off in
+  `Engine::render` (`kAntModeEnabled = false`), so the offscreen widened render,
+  bilinear composite and DAC LUT setup are never entered. The CLI/ini keys are
+  still accepted but have no effect. Verified 100% and 80% frames are identical.
+
+## 2026-12-17 — Ant shimmer removal and Vita performance
+
+* Ant Sharpness is now a phase-independent contrast gain instead of an unsharp
+  mask; the 2x2 filter neighbourhood used to change with camera sub-pixel phase,
+  which caused the remaining horizontal/vertical shimmer.
+* Performance: Ant Mode now renders the world once per frame instead of twice
+  (the outer pass skips world drawing and the offscreen pass owns it), and the
+  bilinear composite uses cached integer sample tables with no per-pixel float
+  work. The CRT filter was rewritten in fixed-point with a cached vignette
+  table, removing the ~42 ms float loop on Vita.
+
+## 2026-12-17 — Menu, interpolation, maker and cheats
+
+* All cycling menu rows are now reversible with Left/Right: FILTER walks
+  NONE <-> SMOOTH <-> CRT <-> CRT CRISP <-> CRT BLURRY, and the same applies to
+  interp mode, colour mode, respawn, suit, music mode and super jump.
+* Ported Xargon-EX interpolation settings: `--interpolation N` (0 snap, 100
+  full) and `--interp-mode 0|1|2` (linear, smoothstep, ease-out), with
+  `[video] interpolation_pct` / `interp_mode`, VIDEO menu INTERPOLATION and
+  INTERP MODE rows, and the shaped alpha blend in the presentation loop.
+* JILL MAKER's minimap now defaults to OFF.
+* CHEATS moved from OPTIONS into the in-game Main Pause Menu; the Cheats screen
+  returns there. OPTIONS row indices and constants were shifted accordingly.
+
+## 2026-12-16 — Ant Mode shimmer fix
+
+* Ant Sharpness no longer scales the bilinear blend weights (which made pixels
+  pop between palette entries as the camera moved — the horizontal/vertical
+  shimmer). The playfield is always sampled with full bilinear weights, and
+  sharpness is applied afterwards as an unsharp mask in RGB before palette
+  quantisation. The filter is continuous in sub-pixel phase, so edges can be
+  crisper without temporal aliasing.
+* Verified sharpness 0/50/100 produce distinct frames and that 0 is unchanged.
+
+## 2026-12-16 — Camera bounds
+
+* Added `Engine::clamp_camera()` and applied it after `follow_camera()` and at
+  the end of `render()`, so gameplay and Ant Mode stay inside the 128x64 board.
+* `render_at()` must remain unclamped: the main menu's classic intro crop uses
+  camera `1808,864`, outside the normal play limit. The debug `--camera` path in
+  `app.cpp` now clamps before calling `render_at()`, so both cases work.
+* Verified a huge scripted camera renders identically to the board's maximum
+  legal camera position, and that the menu crop still renders.
+
+## 2026-12-16 — Ant Mode off at 100%
+
+* Made the 100% setting explicitly the original path: no offscreen render, no
+  camera shift and no bilinear composite; the DAC LUT is not built either.
+  VIDEO shows `ANT MODE: OFF`, and `--ant-mode off` / `ant_mode = off` are
+  accepted. Verified the 100%/off frame hash equals the pre-Ant Mode frame.
+
+## 2026-12-16 — Ant Mode rename and tuning
+
+* Playfield zoom is now **Ant Mode**, 75–100% (was 70–100%). The PF SCALE
+  selector is gone; the playfield composite is always full bilinear.
+* Added **Ant Sharpness** (0–100%): scales the bilinear blend weights, 0 being
+  the soft default and 100 approaching nearest-neighbour. VIDEO menu rows are
+  ANT MODE / ANT SHARPNESS; CLI `--ant-mode` (legacy `--playfield-zoom`) and
+  `--ant-sharpness`; ini `[video] ant_mode` / `ant_sharpness`.
+* Verified 70 is clamped to 75 and that sharpness 0 vs 100 produce distinct
+  frames. x64/x86 packages rebuilt.
+
+## 2026-12-16 — High-FPS zoom fix and playfield scaler
+
+* Fixed Jill drifting at 60 fps with interpolation while zoomed out: the
+  offscreen zoom pass called `render()` again, which cleared the shared
+  `interp_saved_` buffer and lost the outer frame's original object positions.
+  The saved positions are now copied around the nested render. Headless runs
+  with 70% and 100% zoom produce identical object dumps.
+* Added a playfield scaler (same five values as the presentation scaler:
+  integer, fractional nearest, vertical bilinear, full bilinear, fill) via
+  `--playfield-scaler`, `[video] playfield_scaler` and VIDEO > PF SCALE.
+  Bilinear modes blend through a cached RGB555-to-palette LUT built from the
+  episode palette; nearest modes use per-axis sampling. Verified the two
+  bilinear modes produce distinct frames.
+
+## 2026-12-16 — Variable playfield zoom
+
+* Added a 70–100% playfield zoom (5% steps) via `--playfield-zoom`,
+  `[video] playfield_zoom` and a VIDEO menu **PLAYFIELD** row. Below 100% the
+  engine renders a wider world view (view size / zoom) into a dynamically sized
+  offscreen Framebuffer, centres the camera on the normal playfield centre and
+  nearest-neighbour composites it into the playfield rect. This genuinely shows
+  more of the level; HUD, message boxes and the simulation stay at 1:1 (the
+  original sim viewport and camera clamping are untouched, so demos are safe).
+  Zoom survives episode/board switches. Verified 70% and 100% dumps differ and
+  the 70% frame contains more board area.
+
 ## 2026-12-16 — VIDEO menu colour-mode fix
 
 * The VIDEO menu's COLOUR row used `(color_mode + 3) % 3`, which is a no-op,

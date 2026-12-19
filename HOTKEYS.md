@@ -87,11 +87,13 @@ can be started with `--turtle`.
 whether the water moves.  It defaults to ON, is stored as
 `[gameplay] animated_water = 1`, and can be frozen with `--no-animated-water`.
 
-`OPTIONS > GAMEPLAY > RESPAWN` chooses what death resets: `RESET TO CHECKPOINT`
-(the default, matching the base game's registered level status such as elevator
-and platform positions), `RESET TO LEVEL START`, or `NO RESET` (keep the live
-board).  It is stored as `[gameplay] respawn_mode` (`0`/`1`/`2`) and can be set
-with `--respawn N`.
+`OPTIONS > GAMEPLAY > RESPAWN` chooses what death resets.  The default now
+follows the level entrance CHECKPT's state byte (original `26F4:04c7`): state
+`1` (Jill 1 levels 8 and 10) fully restarts the level — dead enemies, collected
+items and points earned inside it are lost; state `0` (level 9, "The Phoenix
+Maze") respawns at the checkpoint with the live board untouched.  `RESET TO
+LEVEL START` forces a reset and `NO RESET` never resets.  Stored as
+`[gameplay] respawn_mode` (`0`/`1`/`2`) and settable with `--respawn N`.
 
 `OPTIONS > GAMEPLAY > PHOENIX WATER DEATH` (default ON) makes the phoenix form
 die when it touches a waterfall / water body tile, as in the base game.  Turn
@@ -495,9 +497,10 @@ See `tools/jill_studio/README.md`.
 
 ## Video options
 
-OPTIONS > VIDEO now has **FILTER** (None, Smooth, CRT, **CRT Crisp**, **CRT
-Blurry**), **BLUR** (0–100%, in 10% steps; applies to Smooth and classic CRT),
-and **COLOUR** (VGA, EGA, CGA). EGA/CGA remap the 256-colour palette at present
-time; the game itself still renders in its original 8-bit mode. VGA is the
-default. The same values can be set in `jill.ini [video]` (`filter`, `blur`,
-`color_mode`) or with `--filter`, `--blur` and `--color-mode`.
+OPTIONS no longer has CHEATS — it is under the in-game pause menu (Main Pause
+Menu > CHEATS). The maker's minimap now starts OFF.
+
+OPTIONS > VIDEO now has **INTERPOLATION** (0–100%, 10% steps) and **INTERP MODE**
+(Linear, Smoothstep, Ease Out), ported from Xargon-EX. Every cycling row is
+reversible: Left/Right walk the list both ways (e.g. NONE <- SMOOTH <- CRT).
+**FILTER** (None, Smooth, CRT, **CRT Crisp**, **CRT Blurry**), **BLUR** (0–100%, in 10% steps; applies to Smooth and classic CRT), **PIXEL ASPECT** (DOS 4:3 / Square), **WIDESCREEN** (Off / On) and **COLOUR** (VGA, EGA, CGA). DOS 4:3 is the default: the original 320x200 VGA image is presented at an effective 320x240 so pixels are 1.2x tall, as on a 4:3 monitor. Widescreen widens the game view to 27 tiles (432 px; 30 px on Vita) so more of the level is visible; fixed 320-px menus and HUD art are centred with black side bars instead of being stretched. EGA/CGA remap the 256-colour palette at present time; the game itself still renders in its original 8-bit mode. Ant Mode and Ant Sharpness are temporarily disabled and no longer appear in the menu or affect rendering. The same values can be set in `jill.ini [video]` (`filter`, `blur`, `pixel_aspect`, `widescreen`, `color_mode`) or with `--filter`, `--blur`, `--pixel-aspect`, `--widescreen` and `--color-mode`.

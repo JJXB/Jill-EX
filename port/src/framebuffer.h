@@ -7,33 +7,54 @@
 // that exact framebuffer and only converts at present time, so all coordinates
 // and shape blits match the DOS version.
 struct Framebuffer {
-    static constexpr int W = 320;
+    // 320 is the original mode-13h width.  Widescreen widens the game view
+    // (more tiles visible) while keeping DOS's non-square pixels.  All drawing
+    // code reads the runtime W, so set_width() must be called before a
+    // framebuffer is constructed (existing ones can use resize()).
+    static int W;
     static constexpr int H = 200;
+    static void set_width(int v) { W = (v >= 320 && v <= 640) ? v : 320; }
 
     std::vector<uint8_t> px;
+    // Normally W x H.  The zoomed-world pass uses a larger offscreen buffer;
+    // the helpers below honour the instance size so all shape blits land in it.
+    int w = W;
+    int h = H;
 
     Framebuffer() : px(static_cast<size_t>(W) * H, 0) {}
+
+    void resize() {
+        w = W;
+        h = H;
+        px.assign(static_cast<size_t>(W) * H, 0);
+    }
+
+    void resize(int nw, int nh) {
+        w = std::max(1, nw);
+        h = std::max(1, nh);
+        px.assign(static_cast<size_t>(w) * h, 0);
+    }
 
     void clear(uint8_t c = 0) { std::memset(px.data(), c, px.size()); }
 
     void put(int x, int y, uint8_t c) {
-        if (static_cast<unsigned>(x) < static_cast<unsigned>(W) &&
-            static_cast<unsigned>(y) < static_cast<unsigned>(H)) {
-            px[static_cast<size_t>(y) * W + x] = c;
+        if (static_cast<unsigned>(x) < static_cast<unsigned>(w) &&
+            static_cast<unsigned>(y) < static_cast<unsigned>(h)) {
+            px[static_cast<size_t>(y) * w + x] = c;
         }
     }
 
     uint8_t get(int x, int y) const {
-        if (static_cast<unsigned>(x) < static_cast<unsigned>(W) &&
-            static_cast<unsigned>(y) < static_cast<unsigned>(H)) {
-            return px[static_cast<size_t>(y) * W + x];
+        if (static_cast<unsigned>(x) < static_cast<unsigned>(w) &&
+            static_cast<unsigned>(y) < static_cast<unsigned>(h)) {
+            return px[static_cast<size_t>(y) * w + x];
         }
         return 0;
     }
 
-    void fill_rect(int x, int y, int w, int h, uint8_t c) {
-        for (int yy = y; yy < y + h; ++yy) {
-            for (int xx = x; xx < x + w; ++xx) {
+    void fill_rect(int x, int y, int rw, int rh, uint8_t c) {
+        for (int yy = y; yy < y + rh; ++yy) {
+            for (int xx = x; xx < x + rw; ++xx) {
                 put(xx, yy, c);
             }
         }

@@ -107,7 +107,9 @@ std::string object_field_info(int kind, int field, int value) {
         case 12:  // CHECKPT
             if (field == 7) {
                 return value == 3 ? "STATE 3: ENDING MARKER"
-                                  : "STATE: FLAG POSE (3 = ENDING)";
+                       : value == 1 ? "STATE 1: RESET LEVEL ON DEATH"
+                       : value == 0 ? "STATE 0: SOFT RESPAWN ON DEATH"
+                                    : "STATE: FLAG POSE (3 = ENDING)";
             }
             if (field == 10) {
                 return "P13: LEVEL ID / WARP CHANNEL";
@@ -3281,7 +3283,7 @@ void LevelEditor::refresh_file_rows(Engine& engine) {
         // Load browses freely: one level up and a shortcut to the episode's
         // installed data folder, in addition to the maker's own saves.
         const jill_fs::path parent = dir_path.parent_path();
-        if (!parent.empty() && parent != dir_path) {
+        if (!parent.empty() && parent.string() != dir_path.string()) {
             FileRow row;
             row.label = ".. UP ONE FOLDER";
             row.name = "..";
@@ -4580,10 +4582,17 @@ bool LevelEditor::activate_menu_row(int row, Engine& engine) {
 }
 
 void LevelEditor::draw_editor_menu(Framebuffer& fb, Engine& engine) {
-    const int x = 12;
-    const int y = 2;
     const int w = 296;
-    const int h = 190;
+    const int y = 2;
+    // Centre in the live frame (12 px in the original 320-px frame, wider
+    // side bars in widescreen) and make the height fit the rows on this page
+    // instead of always covering almost the whole screen.
+    const int x = (Framebuffer::W - w) / 2;
+    const int page = menu_sel_ / kEditorMenuPageRows;
+    const int base = page * kEditorMenuPageRows;
+    const int shown = menu_page_rows(page);
+    const int page_y = 18 + shown * 8 + 2;
+    const int h = page_y + 8 + 6 + 8 + 8;  // page line, target, hint, margin
     engine.draw_menu_window(fb, x, y, w, h);
     engine.draw_text(fb, x + 10, y + 7, 15, "JILL MAKER");
 
@@ -4617,10 +4626,8 @@ void LevelEditor::draw_editor_menu(Framebuffer& fb, Engine& engine) {
     char pad_text_row[40];
     std::snprintf(pad_text_row, sizeof(pad_text_row), "PAD TEXT: %s",
                   textkey::controller_only() ? "ON" : "OFF");
-    const int page = menu_sel_ / kEditorMenuPageRows;
-    const int base = page * kEditorMenuPageRows;
     // The last page is short; iterating a full 10 rows reads past rows[].
-    for (int i = 0; i < menu_page_rows(page); ++i) {
+    for (int i = 0; i < shown; ++i) {
         const int idx = base + i;
         char line[48];
         const char* label = idx == 4    ? paint_row
@@ -4637,8 +4644,7 @@ void LevelEditor::draw_editor_menu(Framebuffer& fb, Engine& engine) {
     char page_str[32];
     std::snprintf(page_str, sizeof(page_str), "< PAGE %d/%d >", page + 1,
                   kEditorMenuPages);
-    engine.draw_text(fb, x + 16, y + 18 + kEditorMenuPageRows * 8 + 2, 10,
-                     page_str);
+    engine.draw_text(fb, x + 16, y + page_y, 10, page_str);
     const std::string target =
         "TARGET " + (save_name_.empty() ? board_name_ : save_name_);
     engine.draw_text(fb, x + 10, y + h - 20, 10,

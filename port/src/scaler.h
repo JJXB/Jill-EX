@@ -40,7 +40,11 @@ struct Fit {
     int y = 0;
 };
 
-inline Fit compute_fit(int src_w, int src_h, int dst_w, int dst_h, int mode) {
+// `pixel_aspect` scales the source height for fitting: DOS VGA's 320x200 is
+// displayed at 4:3, so each row is 1.2x taller (an effective 320x240 picture).
+// The blit still samples only `src_h` rows; this only changes the output rect.
+inline Fit compute_fit(int src_w, int src_h, int dst_w, int dst_h, int mode,
+                       float pixel_aspect = 1.0f) {
     Fit f{};
     if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
         return f;
@@ -52,19 +56,23 @@ inline Fit compute_fit(int src_w, int src_h, int dst_w, int dst_h, int mode) {
         f.h = dst_h;
         return f;
     }
+    const float fit_h = static_cast<float>(src_h) * pixel_aspect;
     if (mode == kInteger) {
-        int s = std::min(dst_w / src_w, dst_h / src_h);
+        // 1.2f is not exact (200*1.2f is a hair over 240), so nudge the ratio
+        // before flooring or an exact 2x fit truncates to 1x.
+        int s = std::min(dst_w / src_w,
+                         static_cast<int>(dst_h / fit_h + 1e-3f));
         if (s < 1) {
             s = 1;
         }
         f.w = src_w * s;
-        f.h = src_h * s;
+        f.h = std::max(1, static_cast<int>(fit_h * s + 0.5f));
     } else {
         const float sx = static_cast<float>(dst_w) / static_cast<float>(src_w);
-        const float sy = static_cast<float>(dst_h) / static_cast<float>(src_h);
+        const float sy = static_cast<float>(dst_h) / fit_h;
         const float s = std::min(sx, sy);
         f.w = std::max(1, static_cast<int>(src_w * s + 0.5f));
-        f.h = std::max(1, static_cast<int>(src_h * s + 0.5f));
+        f.h = std::max(1, static_cast<int>(fit_h * s + 0.5f));
         // Never overflow the destination when rounding up.
         if (f.w > dst_w) {
             f.w = dst_w;

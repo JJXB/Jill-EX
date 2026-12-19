@@ -86,8 +86,12 @@ Onesimus stores its CMF tracks as `SONG*.ARK`.
 
 ## Implementation notes [verified]
 
-* `Engine::load_board` sets the music request from the first valid
-  `*...ddt` / `*...ark` CHECKPT string.
+* `Engine::load_board` sets the music request from the `*...ddt` / `*...ark`
+  CHECKPT whose `p13` is the level being played; the first music CHECKPT is
+  only a fallback.  This matters for multi-level boards: 1.jn1 (level 7 =
+  `stealth.ddt`), 6.jn1 (8 = `funky.ddt`, 9 = `ominous.ddt`, 10 = `it.ddt`)
+  and 9.jn1 (11 = `jupiter.ddt`, 12 = `stealth.ddt`) all carry more than one
+  start track.  Loading a save selects the track by the saved level id too.
 * A music CHECKPT with `p13` equal to the current level id still fires; only
   level-entrance strings are suppressed to avoid immediately re-entering the
   board Jill just came from.

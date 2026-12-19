@@ -294,8 +294,12 @@ void usage() {
         "  --scale N      windowed integer scale, 1..6 (default 3)\n"
         "  --scaler M     presentation scaler: 0 integer, 1 fractional,\n"
         "                 2 vertical bilinear, 3 full bilinear, 4 fill (4:3)\n"
+        "  --pixel-aspect M  1 DOS 4:3 (default), 0 square pixels\n"
+        "  --widescreen   wider game view (432px, more tiles visible)\n"
         "  --high-fps N   presentation rate: 0 (18.2 Hz), 60, 90, 120 or 144\n"
-        "  --no-interpolate  disable high-framerate sprite smoothing\n"
+        "  --no-interpolate  alias for --interpolation 0\n"
+        "  --interpolation N  smoothing 0..100 (0 snap, 100 full; default 100)\n"
+        "  --interp-mode M  0 linear, 1 smoothstep, 2 ease-out (default 0)\n"
         "  --input-lag    show interpolation/response lag overlay (HUD menu)\n"
         "  --perf-overlay show per-stage performance timings (HUD menu)\n"
         "  --no-touch     hide the Android on-screen controls (physical pad)\n"
@@ -304,6 +308,9 @@ void usage() {
         "                 3 CRT crisp, 4 CRT blurry\n"
         "  --blur N       smooth/CRT blur amount 0..100 (default 35)\n"
         "  --color-mode M 0 VGA (default), 1 EGA, 2 CGA\n"
+        "  --ant-mode N    Ant Mode zoom 75..100 percent or off (default off;\n"
+        "                 --playfield-zoom is a legacy alias)\n"
+        "  --ant-sharpness N  bilinear sharpness 0..100 (default 0)\n"
         "  --renderer B   PS4 display backend: auto, videoout, gl or sdl\n"
 #ifdef JILL_PS4
         "  --debug        console: show the FPS/profiler overlay\n"
@@ -336,7 +343,7 @@ void usage() {
         "  --minimap      draw a small board overview in the lower-right corner\n"
         "  --no-animated-water  freeze the 4-frame water tiles\n"
         "  --center-fish-shot  centre the fish form's shot vertically\n"
-        "  --respawn N     death reset: 0 checkpoint (default), 1 level start, 2 none\n"
+        "  --respawn N     death reset: 0 CHECKPT state (default), 1 level start, 2 none\n"
         "  --no-phoenix-water-death  let the phoenix pass waterfalls (splash only)\n"
         "  --throw-from-vines  allow throwing weapons while climbing vines\n"
         "  --turtle       Jill 3 TURTLE mode: run the game at half speed\n"
@@ -480,6 +487,13 @@ int main(int argc, char** argv) {
         opt.resolution = ini.get_int("video", "resolution", opt.resolution);
         opt.high_fps = ini.get_int("video", "high_fps", opt.high_fps);
         opt.interpolate = ini.get_bool("video", "interpolate", opt.interpolate);
+        opt.interp_pct = ini.get_int("video", "interpolation_pct",
+                                     opt.interp_pct);
+        if (opt.interp_pct < 0) opt.interp_pct = 0;
+        if (opt.interp_pct > 100) opt.interp_pct = 100;
+        opt.interp_mode = ini.get_int("video", "interp_mode", opt.interp_mode);
+        if (opt.interp_mode < 0 || opt.interp_mode > 2) opt.interp_mode = 0;
+        opt.interpolate = opt.interp_pct > 0;
         opt.classic_camera =
             ini.get_bool("video", "classic_camera", opt.classic_camera);
         opt.fps_counter = ini.get_bool("video", "fps_counter", opt.fps_counter);
@@ -522,6 +536,20 @@ int main(int argc, char** argv) {
                 opt.color_mode = 0;
             }
         }
+        // "Ant Mode" keeps the old key as a fallback for existing inis.
+        const std::string ant_mode = ini.get(
+            "video", "ant_mode",
+            ini.get("video", "playfield_zoom", ""));
+        if (!ant_mode.empty()) {
+            const std::string la = ini_lower(ant_mode);
+            opt.playfield_zoom = la == "off" ? 100 : std::atoi(ant_mode.c_str());
+        }
+        if (opt.playfield_zoom < 75) opt.playfield_zoom = 75;
+        if (opt.playfield_zoom > 100) opt.playfield_zoom = 100;
+        opt.ant_sharpness = ini.get_int("video", "ant_sharpness",
+                                        opt.ant_sharpness);
+        if (opt.ant_sharpness < 0) opt.ant_sharpness = 0;
+        if (opt.ant_sharpness > 100) opt.ant_sharpness = 100;
         const std::string scaler = ini.get("video", "scaler");
         if (!scaler.empty()) {
             const std::string ls = ini_lower(scaler);
@@ -542,6 +570,17 @@ int main(int argc, char** argv) {
                 opt.scaler = 0;
             }
         }
+        opt.pixel_aspect =
+            ini.get_bool("video", "pixel_aspect", opt.pixel_aspect != 0) ? 1 : 0;
+        const std::string aspect = ini_lower(ini.get("video", "pixel_aspect"));
+        if (!aspect.empty()) {
+            if (aspect == "square" || aspect == "0") {
+                opt.pixel_aspect = 0;
+            } else if (aspect == "dos" || aspect == "4:3" || aspect == "1") {
+                opt.pixel_aspect = 1;
+            }
+        }
+        opt.widescreen = ini.get_bool("video", "widescreen", opt.widescreen);
         opt.hud_classic = ini.get_bool("hud", "classic", opt.hud_classic);
         opt.hud_hidden = ini.get_bool("hud", "hidden", opt.hud_hidden);
         opt.hud_portrait = ini.get_bool("hud", "portrait", opt.hud_portrait);
@@ -732,9 +771,30 @@ int main(int argc, char** argv) {
             if (opt.scaler < 0 || opt.scaler > 4) {
                 opt.scaler = 0;
             }
+        } else if (a == "--pixel-aspect") {
+            const char* v = value("--pixel-aspect");
+            if (std::strcmp(v, "square") == 0) {
+                opt.pixel_aspect = 0;
+            } else if (std::strcmp(v, "dos") == 0 ||
+                       std::strcmp(v, "4:3") == 0) {
+                opt.pixel_aspect = 1;
+            } else {
+                opt.pixel_aspect = std::atoi(v) ? 1 : 0;
+            }
+        } else if (a == "--widescreen") {
+            opt.widescreen = true;
         } else if (a == "--high-fps") {
             opt.high_fps = std::atoi(value("--high-fps"));
+        } else if (a == "--interpolation") {
+            opt.interp_pct = std::atoi(value("--interpolation"));
+            if (opt.interp_pct < 0) opt.interp_pct = 0;
+            if (opt.interp_pct > 100) opt.interp_pct = 100;
+            opt.interpolate = opt.interp_pct > 0;
+        } else if (a == "--interp-mode") {
+            opt.interp_mode = std::atoi(value("--interp-mode"));
+            if (opt.interp_mode < 0 || opt.interp_mode > 2) opt.interp_mode = 0;
         } else if (a == "--no-interpolate") {
+            opt.interp_pct = 0;
             opt.interpolate = false;
         } else if (a == "--no-touch") {
             opt.touch = false;
@@ -773,6 +833,20 @@ int main(int argc, char** argv) {
             }
             if (opt.color_mode < 0 || opt.color_mode > 2) {
                 opt.color_mode = 0;
+            }
+        } else if (a == "--ant-mode" || a == "--playfield-zoom") {
+            const char* name = a == "--ant-mode" ? "--ant-mode"
+                                                 : "--playfield-zoom";
+            const char* z = value(name);
+            opt.playfield_zoom = std::strcmp(z, "off") == 0
+                                     ? 100
+                                     : std::atoi(z);
+            if (opt.playfield_zoom < 75) opt.playfield_zoom = 75;
+            if (opt.playfield_zoom > 100) opt.playfield_zoom = 100;
+        } else if (a == "--ant-sharpness") {
+            opt.ant_sharpness = std::atoi(value("--ant-sharpness"));
+            if (opt.ant_sharpness < 0 || opt.ant_sharpness > 100) {
+                opt.ant_sharpness = 0;
             }
         } else if (a == "--renderer") {
             opt.renderer = value("--renderer");
@@ -1022,6 +1096,7 @@ int main(int argc, char** argv) {
     if (opt.scaler < 0 || opt.scaler > 4) {
         opt.scaler = 0;
     }
+    opt.pixel_aspect = opt.pixel_aspect ? 1 : 0;
     jill_paths::trace("startup: games=%s profiles=%s external=%s renderer=%s",
                       opt.games_dir.c_str(), opt.profiles_dir.c_str(),
                       opt.external_dir.c_str(), opt.renderer.c_str());

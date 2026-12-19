@@ -71,6 +71,7 @@ void usage() {
         "  --out DIR        default import/export folder\n"
         "  --jill-exe FILE  built port jill.exe used to render CMF music\n"
         "  --scale N        integer window scale (default 3)\n"
+        "  --widescreen     wider board view (432 px; from jill.ini [video])\n"
         "  --music-seconds N  length of exported music WAVs (default 60)\n"
         "  --selftest       no window: exercise the asset import/export I/O\n"
         "  --help\n");
@@ -188,7 +189,14 @@ bool Studio::init(const StudioOptions& opt, std::string& err) {
         opt_.games_dir = ini.get("paths", "games", opt_.games_dir);
         opt_.profiles_dir = ini.get("paths", "profiles", opt_.profiles_dir);
         opt_.out_dir = ini.get("paths", "studio_out", opt_.out_dir);
+        opt_.widescreen = ini.get_bool("video", "widescreen", opt_.widescreen);
     }
+    // The studio shares the engine's runtime framebuffer width.  Do this
+    // before opening a board so every framebuffer uses the same geometry.
+    Framebuffer::set_width(opt_.widescreen ? 432 : 320);
+    fb_.resize();
+    menu_fb_.resize();
+    overlay_fb_.resize();
     if (!load_games(err)) {
         return false;
     }
@@ -220,8 +228,8 @@ bool Studio::init(const StudioOptions& opt, std::string& err) {
     }
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
     const int scale = std::max(1, opt_.window_scale);
-    const int w = 320 * scale;
-    const int h = (12 + 200) * scale;
+    const int w = Framebuffer::W * scale;
+    const int h = (12 + Framebuffer::H) * scale;
     window_ = SDL_CreateWindow("Jill-EX Asset Studio", SDL_WINDOWPOS_CENTERED,
                                SDL_WINDOWPOS_CENTERED, w, h,
                                SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);

@@ -223,10 +223,13 @@ Shapes are written `tileset<<8 | frame`. `O(i).f` is object field `f` (see 6.1).
 - draw: `_drawshape(0x0E05, x+4, y+0xC)` only while `DGROUP:0x120E != 0` (the
   world-map flag; `25EB:09C0` sets it and ESC clears it).  While
   it opens it also draws two panels at `y-state` and `y+state+0x10` using the words at
-  `DGROUP:0x88F4`/`0x88FC` and repaints the map cells around it (`22AB:140b`).  Those
-  two words are zero in the on-disk image and no writer was found in the exported
-  decompilation, so the panel art is **[open]**; the port draws only the marker and
-  keeps the map cells visible.
+  `DGROUP:0x88F4`/`0x88FC` and repaints the map cells around it (`22AB:140b`).
+  Those two words are zero in the on-disk image and no writer was found in the
+  exported decompilation; the port uses the door's own tile shapes instead:
+  DOORT `0x0A1` (top panel, slides up) and DOORB `0x0A2` (bottom panel, slides
+  down).  The two door cells (now the donor tiles) are repainted before the
+  panels and rows `row-1`/`row+2` after them, so the panels slide behind the
+  wall/floor tiles exactly as `22AB:140b` does.
 - hit: nothing (no action-1 branch).
 - update: `state++` up to 0x10 then `_killobj`.
 - action 3 ("use"): `state` must be 0.  If the cell under the door is map id `0x0BE` it

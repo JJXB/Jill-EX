@@ -46,6 +46,8 @@ int main(int argc, char** argv) {
             opt.jill_exe = value(i, "--jill-exe");
         } else if (a == "--scale") {
             opt.window_scale = std::atoi(value(i, "--scale"));
+        } else if (a == "--widescreen") {
+            opt.widescreen = true;
         } else if (a == "--music-seconds") {
             opt.music_seconds = std::atof(value(i, "--music-seconds"));
         } else if (a == "--selftest") {
