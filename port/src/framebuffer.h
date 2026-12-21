@@ -12,8 +12,18 @@ struct Framebuffer {
     // code reads the runtime W, so set_width() must be called before a
     // framebuffer is constructed (existing ones can use resize()).
     static int W;
-    static constexpr int H = 200;
+    // The game always uses the original 200-line page.  The studio maker makes
+    // this runtime-adjustable so its board view can fill a resized window with
+    // more tile rows; nothing in the game calls set_height()/set_size().
+    static int H;
     static void set_width(int v) { W = (v >= 320 && v <= 640) ? v : 320; }
+    static void set_height(int v) { H = (v >= 200 && v <= 1200) ? v : 200; }
+    // Free-form sizing for the standalone studio editor: no mode-13h or
+    // widescreen-multiple limits.  The game never calls this.
+    static void set_size(int w, int h) {
+        W = w > 0 ? w : 320;
+        H = h > 0 ? h : 200;
+    }
 
     std::vector<uint8_t> px;
     // Normally W x H.  The zoomed-world pass uses a larger offscreen buffer;

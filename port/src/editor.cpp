@@ -14,12 +14,16 @@
 namespace {
 
 constexpr int kTopBar = 12;
-constexpr int kBottomBar = 188;
+// Status strip height at the bottom of the editor view.  Its Y follows the
+// framebuffer so a taller studio framebuffer fills right down to the strip.
+constexpr int kEditorBarH = 12;
 constexpr int kTouchCols = 10;
 constexpr int kTouchRows = 2;
 constexpr int kTouchButtons = kTouchCols * kTouchRows;
 constexpr int kTouchBarH = kTouchRows * 20;
-constexpr int kTouchBarY = Framebuffer::H - kTouchBarH;
+// The toolbar sits at the bottom of the editor's framebuffer, so it stays
+// reachable when the maker uses a larger (e.g. studio-resized) viewport.
+inline int touch_bar_y() { return Framebuffer::H - kTouchBarH; }
 constexpr int kEditorMenuRows = 27;
 constexpr int kEditorMenuPageRows = 10;
 constexpr int kEditorMenuPages =
@@ -1045,9 +1049,13 @@ bool LevelEditor::handle_key(Key key, Engine& engine) {
                 set_status("LINE CANCELLED");
                 break;
             }
-            if (mode_ == Mode::Region &&
-                (region_valid_ || anchor_valid_)) {
+            if ((mode_ == Mode::Region &&
+                 (region_valid_ || anchor_valid_)) ||
+                (mode_ == Mode::Tile && region_valid_)) {
+                // A shift+drag region lives in Tile mode too; Esc cancels it
+                // instead of opening the menu.
                 clear_region();
+                region_dragging_ = false;
                 set_status("REGION CLEARED");
                 break;
             }
@@ -1172,18 +1180,25 @@ bool LevelEditor::handle_key(Key key, Engine& engine) {
             redo(engine);
             break;
         case Key::Copy:
-            if (mode_ == Mode::Region) {
+            // A shift+drag tile region is active even while still in Tile mode.
+            if (mode_ == Mode::Region || region_valid_) {
                 copy_tiles();
             } else {
                 copy_object(engine);
             }
             break;
         case Key::Paste:
-            if (mode_ == Mode::Region) {
+            if (mode_ == Mode::Region || !tile_clip_.empty()) {
                 paste_tiles(engine);
             } else {
                 paste_object(engine);
             }
+            break;
+        case Key::ExportRegion:
+            export_region();
+            break;
+        case Key::ImportRegion:
+            import_region();
             break;
         case Key::ObjectProps:
             open_object_props(engine);
@@ -1232,6 +1247,12 @@ void LevelEditor::set_mouse(int x, int y, Engine& engine) {
         return;
     }
     set_cursor_pixels(cam_x_ + x, cam_y_ + y);
+    if (region_dragging_) {
+        region_b_col_ = cursor_col_;
+        region_b_row_ = cursor_row_;
+        region_valid_ = true;
+        return;
+    }
     if (left_down_) {
         if (mode_ == Mode::Tile) {
             paint_brush(engine, false);
@@ -1245,7 +1266,7 @@ void LevelEditor::set_mouse(int x, int y, Engine& engine) {
 }
 
 void LevelEditor::mouse_button(int button, bool down, int x, int y, bool shift,
-                               bool ctrl, Engine& engine) {
+                               bool ctrl, bool alt, Engine& engine) {
     (void)ctrl;
     set_mouse(x, y, engine);
     if (!open_ || playtest_) {
@@ -1510,8 +1531,18 @@ void LevelEditor::mouse_button(int button, bool down, int x, int y, bool shift,
     if (button == 1) {
         if (down) {
             if (mode_ == Mode::Tile) {
-                if (shift) {
+                if (alt) {
+                    // Alt+click picks the tile under the cursor from the board.
                     pick_tile(engine);
+                } else if (shift) {
+                    // Shift+click-drag highlights a tile rectangle for C/V.
+                    region_a_col_ = cursor_col_;
+                    region_a_row_ = cursor_row_;
+                    region_b_col_ = cursor_col_;
+                    region_b_row_ = cursor_row_;
+                    region_valid_ = true;
+                    region_dragging_ = true;
+                    set_status("REGION DRAG - C COPY  V PASTE");
                 } else if (paint_mode_ == PaintMode::Line ||
                            paint_mode_ == PaintMode::Rect ||
                            paint_mode_ == PaintMode::Fill) {
@@ -1567,7 +1598,14 @@ void LevelEditor::mouse_button(int button, bool down, int x, int y, bool shift,
             }
         } else {
             left_down_ = false;
-            if (dragging_) {
+            if (region_dragging_) {
+                region_dragging_ = false;
+                char buf[48];
+                std::snprintf(buf, sizeof(buf),
+                              "TILE REGION %dx%d - C COPY  V PASTE",
+                              region_width(), region_height());
+                set_status(buf);
+            } else if (dragging_) {
                 drag_obj_ = -1;
                 dragging_ = false;
                 set_status("OBJECT MOVED");
@@ -1620,6 +1658,7 @@ void LevelEditor::release_mouse() {
     left_down_ = false;
     right_down_ = false;
     dragging_ = false;
+    region_dragging_ = false;
     drag_obj_ = -1;
     last_paint_valid_ = false;
     // A lost SDL_FINGERUP (focus loss, backgrounding) must not leave the canvas
@@ -1648,8 +1687,8 @@ bool LevelEditor::touch_down(int x, int y, Engine& engine) {
         last_paint_valid_ = false;
         touch_canvas_ = false;
     };
-    if (touch_controls_ && !overlay_before && y >= kTouchBarY) {
-        const int row = clamp_int((y - kTouchBarY) / 20, 0, kTouchRows - 1);
+    if (touch_controls_ && !overlay_before && y >= touch_bar_y()) {
+        const int row = clamp_int((y - touch_bar_y()) / 20, 0, kTouchRows - 1);
         const int col =
             clamp_int(x * kTouchCols / Framebuffer::W, 0, kTouchCols - 1);
         switch (row * kTouchCols + col) {
@@ -1733,14 +1772,14 @@ bool LevelEditor::touch_down(int x, int y, Engine& engine) {
     touch_canvas_ = !overlay_before;
     if (touch_canvas_) {
         touch_button_ = touch_erase_ ? 3 : 1;
-        mouse_button(touch_button_, true, x, y, false, false, engine);
+        mouse_button(touch_button_, true, x, y, false, false, false, engine);
     } else {
         // Overlay/pause-menu tap: consume the whole touch sequence so the
         // finger-up (or a small drag) cannot fall through and paint a tile
         // just as the menu closes.
         touch_swallow_ = true;
         cancel_paint();
-        mouse_button(1, true, x, y, false, false, engine);
+        mouse_button(1, true, x, y, false, false, false, engine);
     }
     return true;
 }
@@ -1760,7 +1799,7 @@ void LevelEditor::touch_move(int x, int y, Engine& engine) {
     }
     touch_x_ = x;
     touch_y_ = y;
-    set_mouse(x, std::min(y, kTouchBarY - 1), engine);
+    set_mouse(x, std::min(y, touch_bar_y() - 1), engine);
 }
 
 void LevelEditor::touch_up(Engine& engine) {
@@ -1777,9 +1816,18 @@ void LevelEditor::touch_up(Engine& engine) {
     }
     if (touch_canvas_) {
         mouse_button(touch_button_, false, touch_x_, touch_y_, false, false,
-                     engine);
+                     false, engine);
     }
     touch_canvas_ = false;
+}
+
+void LevelEditor::clamp_to_viewport() {
+    cam_x_ = clamp_int(cam_x_, 0, std::max(0, kBoardCols * 16 - Framebuffer::W));
+    cam_y_ = clamp_int(cam_y_, 0, std::max(0, kBoardRows * 16 - bottom_bar()));
+    cursor_col_ = clamp_int(cursor_col_, 0, kBoardCols - 1);
+    cursor_row_ = clamp_int(cursor_row_, 0, kBoardRows - 1);
+    cursor_wx_ = snap_grid(cursor_col_ * 16);
+    cursor_wy_ = snap_grid(cursor_row_ * 16);
 }
 
 void LevelEditor::wheel(int dy, bool shift) {
@@ -2987,6 +3035,70 @@ void LevelEditor::paste_tiles(Engine& engine) {
     set_status(buf);
 }
 
+// Tile-region list files: "<w> <h>" followed by one tile id per row, in
+// column-major order (the same order as the board map and the clipboard).
+void LevelEditor::export_region() {
+    if (tile_clip_.empty() || tile_clip_w_ <= 0 || tile_clip_h_ <= 0) {
+        set_status("NO TILES TO EXPORT - COPY A REGION FIRST");
+        return;
+    }
+    std::string dir = jill_paths::resolve("editor/" + game_id_);
+    std::error_code ec;
+    jill_fs::create_directories(jill_fs::path(dir), ec);
+    const std::string path = dir + "/" + save_name_ + "_tiles.txt";
+    FILE* f = std::fopen(path.c_str(), "w");
+    if (!f) {
+        set_status("TILE EXPORT FAILED");
+        return;
+    }
+    std::fprintf(f, "%d %d\n", tile_clip_w_, tile_clip_h_);
+    for (uint16_t id : tile_clip_) {
+        std::fprintf(f, "%u\n", static_cast<unsigned>(id));
+    }
+    std::fclose(f);
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "TILES EXPORTED %s", path.c_str());
+    set_status(buf);
+}
+
+void LevelEditor::import_region() {
+    std::string dir = jill_paths::resolve("editor/" + game_id_);
+    const std::string path = dir + "/" + save_name_ + "_tiles.txt";
+    FILE* f = std::fopen(path.c_str(), "r");
+    if (!f) {
+        set_status("NO TILE LIST TO IMPORT");
+        return;
+    }
+    int w = 0;
+    int h = 0;
+    if (std::fscanf(f, "%d %d", &w, &h) != 2 || w <= 0 || h <= 0 ||
+        w > kBoardCols || h > kBoardRows) {
+        std::fclose(f);
+        set_status("BAD TILE LIST");
+        return;
+    }
+    std::vector<uint16_t> tiles;
+    tiles.reserve(static_cast<size_t>(w) * h);
+    for (int i = 0; i < w * h; ++i) {
+        unsigned id = 0;
+        if (std::fscanf(f, "%u", &id) != 1) {
+            break;
+        }
+        tiles.push_back(static_cast<uint16_t>(id & 0x3FFF));
+    }
+    std::fclose(f);
+    if (static_cast<int>(tiles.size()) != w * h) {
+        set_status("SHORT TILE LIST");
+        return;
+    }
+    tile_clip_w_ = w;
+    tile_clip_h_ = h;
+    tile_clip_ = std::move(tiles);
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "TILES IMPORTED %dx%d", w, h);
+    set_status(buf);
+}
+
 void LevelEditor::primary_action(Engine& engine) {
     if (mode_ == Mode::Tile) {
         primary_tile_action(engine);
@@ -3936,6 +4048,7 @@ void LevelEditor::render(Framebuffer& fb, Engine& engine, float alpha) {
         engine.draw_text(fb, 2, 1, 15, "PLAYTEST  F5 EDIT");
         return;
     }
+    ++region_flash_;
 
     // The canvas is the editor's own coordinate space (grid, cursor, bars all
     // use it), so render the board full screen even when the in-game HUD is
@@ -4057,7 +4170,7 @@ void LevelEditor::draw_bars(Framebuffer& fb, Engine& engine) {
     }
     // The touch bar replaces the status strip on touch/desktop builds.
     if (!touch_controls_) {
-        engine.draw_text(fb, 2, kBottomBar + 2, 7, hint);
+        engine.draw_text(fb, 2, bottom_bar() + 2, 7, hint);
     }
 }
 
@@ -4141,6 +4254,16 @@ void LevelEditor::draw_board_overlays(Framebuffer& fb, Engine& engine) {
         outline(fb, x0, y0, w, h, 15);
         outline(fb, anchor_col_ * 16 - cam_x_, anchor_row_ * 16 - cam_y_, 17,
                 17, 14);
+    } else if (region_valid_ && mode_ == Mode::Tile) {
+        // Shift+drag in Tile mode still selects tiles; show the same flashing
+        // box so the copy/paste area is obvious.
+        const int x0 = region_left() * 16 - cam_x_;
+        const int y0 = region_top() * 16 - cam_y_;
+        const int w = region_width() * 16;
+        const int h = region_height() * 16;
+        const uint8_t flash = (region_flash_ / 6) & 1 ? 15 : 12;
+        outline(fb, x0, y0, w, h, flash);
+        outline(fb, x0 - 1, y0 - 1, w + 2, h + 2, 0);
     } else if (mode_ == Mode::Region) {
         if (region_valid_ || anchor_valid_) {
             const int c0 = anchor_valid_ ? anchor_col_ : region_left();
@@ -4664,14 +4787,14 @@ void LevelEditor::draw_touch_bar(Framebuffer& fb, Engine& engine) {
     char grid_label[8];
     std::snprintf(grid_label, sizeof(grid_label), "PX%d", cursor_size_);
     labels[16] = grid_label;
-    fb.fill_rect(0, kTouchBarY, Framebuffer::W, kTouchBarH, 0);
-    fb.fill_rect(0, kTouchBarY, Framebuffer::W, 1, 8);
+    fb.fill_rect(0, touch_bar_y(), Framebuffer::W, kTouchBarH, 0);
+    fb.fill_rect(0, touch_bar_y(), Framebuffer::W, 1, 8);
     for (int i = 0; i < kTouchButtons; ++i) {
         const int row = i / kTouchCols;
         const int col = i % kTouchCols;
         const int x0 = col * Framebuffer::W / kTouchCols;
         const int x1 = (col + 1) * Framebuffer::W / kTouchCols;
-        const int y0 = kTouchBarY + row * 20;
+        const int y0 = touch_bar_y() + row * 20;
         const bool active = (i == 4 && touch_pan_) ||
                             (i == 19 && touch_erase_) ||
                             (i == 16 && cursor_size_ != 16) ||
@@ -4679,7 +4802,7 @@ void LevelEditor::draw_touch_bar(Framebuffer& fb, Engine& engine) {
         fb.fill_rect(x0 + 1, y0 + 1, x1 - x0 - 2, 18, active ? 4 : 8);
         engine.draw_text(fb, x0 + 2, y0 + 6, active ? 15 : 7, labels[i]);
     }
-    fb.fill_rect(0, kTouchBarY + 19, Framebuffer::W, 1, 0);
+    fb.fill_rect(0, touch_bar_y() + 19, Framebuffer::W, 1, 0);
 }
 
 void LevelEditor::set_touch_controls(bool on) {
@@ -4697,11 +4820,11 @@ void LevelEditor::set_touch_controls(bool on) {
 }
 
 int LevelEditor::touch_bar_top() const {
-    return touch_controls_ ? kTouchBarY : Framebuffer::H;
+    return touch_controls_ ? touch_bar_y() : Framebuffer::H;
 }
 
 int LevelEditor::bottom_bar() const {
-    return touch_controls_ ? kTouchBarY : kBottomBar;
+    return touch_controls_ ? touch_bar_y() : Framebuffer::H - kEditorBarH;
 }
 
 void LevelEditor::draw_help(Framebuffer& fb, Engine& engine) {

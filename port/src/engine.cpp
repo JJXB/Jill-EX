@@ -26,12 +26,13 @@ constexpr int kClassicBorderX = 8;
 constexpr int kClassicBorderTop = 16;
 constexpr int kClassicBorderBottom = 14;  // 176..190
 constexpr int kClassicHintH = 10;
-constexpr int kClassicFrameH = Framebuffer::H - kClassicHintH;  // 190
+int classic_frame_h() { return Framebuffer::H - kClassicHintH; }  // 190
 constexpr int kClassicTop = kClassicBorderTop;                  // 16
 constexpr int kClassicPanelY = kClassicTop;
 constexpr int kClassicPanelW = 64;
-constexpr int kClassicPanelH =
-    kClassicFrameH - kClassicTop - kClassicBorderBottom;  // 160
+int classic_panel_h() {
+    return classic_frame_h() - kClassicTop - kClassicBorderBottom;
+}  // 160
 // Classic menu/HUD viewport: an 8-px patterned gap separates the 64-px left
 // status column from the playfield.  The left panel and its 8-px border keep
 // their original position; only the playfield widens in widescreen (the right
@@ -50,7 +51,7 @@ int classic_view_w() {
 int ui_center_offset() {
     return Framebuffer::W > 320 ? (Framebuffer::W - 320) / 2 : 0;
 }
-constexpr int kClassicViewH = kClassicPanelH;  // 160
+int classic_view_h() { return classic_panel_h(); }  // 160
 // The modern bar sits over the top of the frame.  Shift the playfield below it
 // instead of covering the topmost tile row (jill2 level 17's gem, jill3's
 // spikes in levels 4 and 12).
@@ -2918,7 +2919,7 @@ int Engine::view_h() const {
         return Framebuffer::H;
     }
     if (hud_classic_ && !hud_hidden_) {
-        return kClassicViewH;
+        return classic_view_h();
     }
     return hud_hidden_ ? Framebuffer::H : Framebuffer::H - modern_hud_height();
 }
@@ -3488,14 +3489,14 @@ void Engine::draw_classic_backdrop(Framebuffer& fb, const std::string& title,
     for (int y = 0; y < Framebuffer::H; ++y) {
         for (int x = 0; x < Framebuffer::W; ++x) {
             // Below the frame is the plain hint strip.
-            if (y >= kClassicFrameH) {
+            if (y >= classic_frame_h()) {
                 fb.put(x, y, 0);
                 continue;
             }
             const bool in_view = x >= classic_view_x() &&
                                  x < classic_view_x() + classic_view_w() &&
                                  y >= kClassicViewY &&
-                                 y < kClassicViewY + kClassicViewH;
+                                 y < kClassicViewY + classic_view_h();
             if (in_view) {
                 continue;
             }
@@ -3510,23 +3511,23 @@ void Engine::draw_classic_backdrop(Framebuffer& fb, const std::string& title,
                 }
                 continue;
             }
-            if (y >= kClassicFrameH - kClassicBorderBottom) {
-                if (y >= kClassicFrameH - 2) {
+            if (y >= classic_frame_h() - kClassicBorderBottom) {
+                if (y >= classic_frame_h() - 2) {
                     fb.put(x, y, 0);
                 } else if (x < classic_panel_x()) {
                     put(bottom_left, x, y, x,
-                        y - (kClassicFrameH - kClassicBorderBottom));
+                        y - (classic_frame_h() - kClassicBorderBottom));
                 } else if (x >= Framebuffer::W - kClassicBorderX) {
                     put(bottom_right, x, y,
                         x - (Framebuffer::W - kClassicBorderX),
-                        y - (kClassicFrameH - kClassicBorderBottom));
+                        y - (classic_frame_h() - kClassicBorderBottom));
                 } else if (x >= classic_divider_x() &&
                            x < classic_divider_x() + 16) {
                     put(bottom_junction, x, y, x - classic_divider_x(),
-                        y - (kClassicFrameH - kClassicBorderBottom));
+                        y - (classic_frame_h() - kClassicBorderBottom));
                 } else {
                     put(bottom_edge, x, y, x,
-                        y - (kClassicFrameH - kClassicBorderBottom));
+                        y - (classic_frame_h() - kClassicBorderBottom));
                 }
                 continue;
             }
@@ -3577,8 +3578,8 @@ void Engine::draw_classic_backdrop(Framebuffer& fb, const std::string& title,
             put(top_junction, x, y, x - classic_divider_x(), y);
         }
     }
-    const int bottom_top = kClassicFrameH - kClassicBorderBottom;  // 176
-    for (int y = bottom_top; y < kClassicFrameH - 2; ++y) {
+    const int bottom_top = classic_frame_h() - kClassicBorderBottom;  // 176
+    for (int y = bottom_top; y < classic_frame_h() - 2; ++y) {
         for (int x = classic_divider_x(); x < classic_divider_x() + 16; ++x) {
             put(bottom_junction, x, y, x - classic_divider_x(),
                 y - bottom_top);
@@ -3817,7 +3818,7 @@ void Engine::draw_hud_layout(Framebuffer& fb, const HudLayout& layout) {
     int vx = classic_view_x();
     int vy = kClassicViewY;
     int vw = classic_view_w();
-    int vh = kClassicViewH;
+    int vh = classic_view_h();
     for (const HudLayoutPart& part : layout.parts) {
         if (part.kind == "rect" && part.name == "view") {
             vx = part.x;
@@ -4639,7 +4640,7 @@ void Engine::draw_bottom_msg(Framebuffer& fb) {
             shown.substr(0, static_cast<size_t>(max_chars));
         const int w = static_cast<int>(line.size()) * 6;
         const int x = (Framebuffer::W - w) / 2;
-        draw_text(fb, x, kClassicFrameH + 1, msg_colour_, line.c_str());
+        draw_text(fb, x, classic_frame_h() + 1, msg_colour_, line.c_str());
         return;
     }
     int w = static_cast<int>(shown.size()) * 6;

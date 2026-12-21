@@ -3,6 +3,7 @@
 #include "palette.inc"
 
 int Framebuffer::W = 320;
+int Framebuffer::H = 200;
 
 void vga_default_palette(uint8_t rgb[768]) {
     // The shipped games load this palette from the executable image into

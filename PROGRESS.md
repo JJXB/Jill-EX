@@ -44,6 +44,16 @@
   stats, timing and overlay were compiled only for PS4/Xbox/PSP/Vita; desktop
   and Android now collect and draw them too when `--perf-overlay` / HUD > PERF
   is enabled (consoles still log the periodic perf line unconditionally).
+* Pulled the maker/studio changes from Xargon-EX:
+  - `Framebuffer::H` is runtime with `set_height()`/`set_size()` for the
+    standalone studio; the game keeps its 200-line page.
+  - Maker: Shift+drag tile regions in Tile mode (flashing outline, `C`/`V`
+    copy/paste, `F10`/`F11` export/import as `<board>_tiles.txt`), Alt+click
+    tile pick, dynamic bottom/touch-bar positions, `clamp_to_viewport()`, and
+    left/right menu paging (already present).
+  - Studio: maker viewport grows with the window (`sync_maker_viewport()`),
+    Options menu with window-size presets, menu-row scrolling, `S` also toggles
+    a resource tag, and the game-side editor takes the full Vita panel.
 
 ## 2026-12-19 — Display sync, doors, titlebar, music and respawn
 

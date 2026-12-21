@@ -204,7 +204,9 @@ for painting.
 | `Tab` or `E` | Object palette (click a kind, wheel/`[`/`]` pages) |
 | Left click | Paint tile / place object / select object |
 | Right click | Erase to the erase tile / delete object |
-| Shift + left click | Pick the tile or object kind under the cursor |
+| Shift + left drag | Highlight a tile rectangle in Tile mode (`C` copy, `V` paste) |
+| Alt + left click | Pick the tile under the cursor (in Tile mode) |
+| Shift + left click | Pick the object kind under the cursor (in Object mode) |
 | Shift + right click | Pick the erase tile from the map |
 | Left drag | Paint tiles, or move a selected object |
 | Arrows / D-pad / left stick | Move the cell cursor |
@@ -227,7 +229,8 @@ top bar separately shows the current brush tile.
 | `G` | Toggle the tile grid |
 | `N` | Toggle the board minimap panel |
 | `M` or `F6` | Cycle paint tool: single / line A-B / rectangle fill / flood fill |
-| `C` / `V` | Copy / paste the selected or hovered object, or the tile region in region mode |
+| `C` / `V` | Copy / paste the selected or hovered object, or the shift-selected/region tiles |
+| `F10` / `F11` | Export / import the selected tile region as `editor/<game>/<board>_tiles.txt` |
 | `Z` / `Y` | Undo / redo |
 | `O` | Object properties (kind, position, DX/DY, size, state, params, flags, TTL, string) |
 | `R` | Place presets (gem door / key door) |

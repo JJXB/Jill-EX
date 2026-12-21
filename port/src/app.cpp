@@ -4399,9 +4399,11 @@ int run_sdl(const Options& opt, Engine& engine,
         // still 320-wide; presenting those as 432 columns left the extra 112
         // columns black.  Resizing whenever anything disagrees keeps them in
         // lockstep with the window.
-        const bool need_resize =
-            Framebuffer::W != new_w || fb.w != new_w ||
-            static_cast<int>(argb.size()) / Framebuffer::H != new_w;
+        // While the editor is open it owns the framebuffer size; don't let a
+        // video-setting change pull it back to the gameplay viewport.
+        const bool need_resize = !editor.active() &&
+            (Framebuffer::W != new_w || fb.w != new_w ||
+             static_cast<int>(argb.size()) / Framebuffer::H != new_w);
         if (need_resize) {
             Framebuffer::set_width(new_w);
             fb.resize();
@@ -4445,6 +4447,39 @@ int run_sdl(const Options& opt, Engine& engine,
     int native_touch_y = 0;
     // A desktop mouse press that landed on the editor's touch toolbar.
     bool editor_bar_press = false;
+    // The editor can use a different framebuffer than gameplay: on the Vita it
+    // takes the whole 960x544 panel while the game keeps its DOS viewport.
+    int gameplay_fb_w = Framebuffer::W;
+    int gameplay_fb_h = Framebuffer::H;
+    auto resize_frame_buffers = [&]() {
+        fb.resize();
+        stereo_left.resize();
+        stereo_right.resize();
+        argb.assign(static_cast<size_t>(Framebuffer::W) * Framebuffer::H, 0);
+        theme_backdrop.built = -1;
+    };
+    auto set_editor_viewport = [&](bool enter) {
+        if (enter) {
+            gameplay_fb_w = Framebuffer::W;
+            gameplay_fb_h = Framebuffer::H;
+#ifdef JILL_VITA
+            const int ew = 960;
+            const int eh = 544;
+#else
+            const int ew = gameplay_fb_w;
+            const int eh = gameplay_fb_h;
+#endif
+            if (ew != Framebuffer::W || eh != Framebuffer::H) {
+                Framebuffer::set_size(ew, eh);
+                resize_frame_buffers();
+            }
+            editor.clamp_to_viewport();
+        } else if (Framebuffer::W != gameplay_fb_w ||
+                   Framebuffer::H != gameplay_fb_h) {
+            Framebuffer::set_size(gameplay_fb_w, gameplay_fb_h);
+            resize_frame_buffers();
+        }
+    };
     bool hiscore_text_active = false;
     bool editor_text_active = false;
     // Press = test from the cursor; keeping the playtest button held for this
@@ -5852,6 +5887,7 @@ int run_sdl(const Options& opt, Engine& engine,
                 // the on-screen toolbar, unless the pad-only option is on.
                 editor.set_touch_controls(g_touch_enabled);
 #endif
+                set_editor_viewport(true);
                 SDL_ShowCursor(SDL_ENABLE);
                 SDL_CaptureMouse(SDL_FALSE);
                 game_started = false;
@@ -6000,6 +6036,7 @@ int run_sdl(const Options& opt, Engine& engine,
         }
 #endif
         auto leave_editor = [&]() {
+            set_editor_viewport(false);
             SDL_CaptureMouse(SDL_FALSE);
             SDL_ShowCursor(SDL_ENABLE);
             if (screen) {
@@ -6284,6 +6321,12 @@ int run_sdl(const Options& opt, Engine& engine,
                         case SDL_SCANCODE_V:
                             key = LevelEditor::Key::Paste;
                             break;
+                        case SDL_SCANCODE_F10:
+                            key = LevelEditor::Key::ExportRegion;
+                            break;
+                        case SDL_SCANCODE_F11:
+                            key = LevelEditor::Key::ImportRegion;
+                            break;
                         case SDL_SCANCODE_O:
                             key = LevelEditor::Key::ObjectProps;
                             break;
@@ -6382,7 +6425,8 @@ int run_sdl(const Options& opt, Engine& engine,
                             editor.mouse_button(
                                 ev.button.button, down, fx, fy,
                                 (mod & KMOD_SHIFT) != 0,
-                                (mod & KMOD_CTRL) != 0, engine);
+                                (mod & KMOD_CTRL) != 0,
+                                (mod & (KMOD_ALT | KMOD_GUI)) != 0, engine);
                             if (down) {
                                 editor_bar_press = false;
                             }
@@ -7556,8 +7600,9 @@ int run_sdl(const Options& opt, Engine& engine,
         // leave the next game frame at the old 320-px width.
         {
             const int want_w = video.widescreen ? widescreen_width() : 320;
-            if (Framebuffer::W != want_w || fb.w != want_w ||
-                static_cast<int>(argb.size()) / Framebuffer::H != want_w) {
+            if (!editor.active() &&
+                (Framebuffer::W != want_w || fb.w != want_w ||
+                 static_cast<int>(argb.size()) / Framebuffer::H != want_w)) {
                 apply_video();
             }
         }

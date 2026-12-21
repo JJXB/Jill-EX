@@ -882,6 +882,7 @@ bool ResourceScreen::handle_key(Uint32 scancode, bool repeat, Engine& engine) {
             }
             return true;
         case SDL_SCANCODE_X:
+        case SDL_SCANCODE_S:  // the on-screen hint says "S TAG"
             if (!items_.empty()) {
                 toggle_selected();
                 say(std::string(selected_[static_cast<size_t>(cursor_)]

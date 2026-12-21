@@ -57,7 +57,9 @@ public:
         GridSize,
         ResizeMode,
         DialogEditor,
-        AddingInfo
+        AddingInfo,
+        ExportRegion,
+        ImportRegion
     };
 
     // Load board data from the already-initialised engine.  Returns false when
@@ -102,7 +104,7 @@ public:
     // Mouse position in 320x200 frame coordinates.
     void set_mouse(int x, int y, Engine& engine);
     void mouse_button(int button, bool down, int x, int y, bool shift,
-                      bool ctrl, Engine& engine);
+                      bool ctrl, bool alt, Engine& engine);
     // Drop any button/drag state (window lost focus or the pointer was released
     // outside the frame).
     void release_mouse();
@@ -120,6 +122,12 @@ public:
 
     // Native text prompt (object strings).  The app enables the platform text
     // input while text_input_active() is true.
+    // Save/load the shift-selected tile region as a separate list file.
+    void export_region();
+    void import_region();
+    // Re-clamp camera/cursor after the framebuffer viewport changes size.
+    void clamp_to_viewport();
+
     bool text_input_active() const { return text_input_active_; }
     void text_input_text(const char* utf8);
     void text_input_backspace();
@@ -312,6 +320,8 @@ private:
 
     // Tile-region selection and clipboard (Region mode).
     bool region_valid_ = false;
+    bool region_dragging_ = false;  // Shift+drag in Tile mode
+    int region_flash_ = 0;  // render ticks, for the selection blink
     int region_a_col_ = 0;
     int region_a_row_ = 0;
     int region_b_col_ = 0;

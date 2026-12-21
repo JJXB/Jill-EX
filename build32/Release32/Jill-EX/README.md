@@ -36,6 +36,7 @@ A boatload of stuff has changed since last README update so that's coming soon.
 * Presentation scaler: integer, fractional nearest, vertical bilinear or full bilinear (fills the height on 16:9 displays)
 * Expanded Limits (Board Obj Cap = 384, KIND Limit = 138, Visible/Active Obj Cap = 384)
 * Windowed, exclusive fullscreen and borderless modes; resolution presets and 1x-6x window scaling.
+* Widescreen
 * Classic Noisemaker on Main Menu
 * Sound Test in Sound options
 * Extra Features (All Optional)

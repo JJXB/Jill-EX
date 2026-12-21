@@ -237,7 +237,8 @@ bool Studio::init(const StudioOptions& opt, std::string& err) {
         err = std::string("SDL_CreateWindow: ") + SDL_GetError();
         return false;
     }
-    SDL_SetWindowMinimumSize(window_, 320, 212);
+    SDL_SetWindowMinimumSize(window_, Framebuffer::W, 12 + Framebuffer::H);
+    sync_maker_viewport();  // window is up: expand the maker tile view to fit
     renderer_ = SDL_CreateRenderer(
         window_, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!renderer_) {
@@ -418,10 +419,10 @@ void Studio::layout(int& ui_scale, int& maker_scale, int& off_x,
     if (wh < 1) {
         wh = 212 * opt_.window_scale;
     }
-    // Keep the text about the same physical size as before (3x at 960x636),
-    // but let larger windows grow the logical canvas so lists show more rows.
-    ui_scale = std::max(2, std::min(4, std::min(ww / Framebuffer::W,
-                                               wh / Framebuffer::H)));
+    // Allow the logical canvas (and therefore the maker view) to grow with a
+    // maximised window.  The old cap of 4 pinned large windows to a 320-wide
+    // maker at 1x; 2 keeps text legible while doubling the view on 1080p.
+    ui_scale = 2;
     const int cw = std::max(320, ww / ui_scale);
     const int ch = std::max(200, wh / ui_scale);
     maker_scale = std::max(1, std::min(cw / Framebuffer::W,
@@ -432,6 +433,38 @@ void Studio::layout(int& ui_scale, int& maker_scale, int& off_x,
 
 void Studio::ensure_window_fits() {
     // Nothing to resize on init: the window is created at the exact size.
+}
+
+void Studio::sync_maker_viewport() {
+    int ww = 0;
+    int wh = 0;
+    if (window_) {
+        SDL_GetWindowSize(window_, &ww, &wh);
+    }
+    if (ww < 1) {
+        ww = 320 * opt_.window_scale;
+    }
+    if (wh < 1) {
+        wh = (12 + 200) * opt_.window_scale;
+    }
+    // The maker is drawn onto the logical canvas (ww/2 x wh/2 at ui_scale 2).
+    // A standalone editor has no mode-13h width or widescreen-multiple limit:
+    // use the full canvas with no upper cap, so any window size reveals the
+    // matching number of tile columns and rows.  The game never calls
+    // set_size(), so its 320x200 page and HUD are untouched.
+    const int target_w = std::max(320, ww / 2);
+    const int target_h = std::max(200, wh / 2);
+    if (Framebuffer::W == target_w && Framebuffer::H == target_h) {
+        return;
+    }
+    Framebuffer::set_size(target_w, target_h);
+    fb_.resize();
+    overlay_fb_.resize();
+    editor_.clamp_to_viewport();
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "MAKER VIEW %dx%d px (%dx%d tiles)",
+                  target_w, target_h, target_w / 16, target_h / 16);
+    say(buf);
 }
 
 void Studio::upload(SDL_Texture* tex, const Framebuffer& fb) const {
@@ -492,23 +525,36 @@ void Studio::open_resource_manager() {
     say("RESOURCE MANAGER");
 }
 
+namespace {
+int clamp_menu_index(int v, int count);
+}  // namespace
+
 void Studio::draw_main_menu(StudioCanvas& canvas) {
     const int ts = canvas.text_scale();
     canvas.clear();
     const char* heading = menu_ == Menu::Episode   ? "SELECT EPISODE"
                           : menu_ == Menu::Board  ? "SELECT BOARD"
-                                                  : "MAIN MENU";
+                          : menu_ == Menu::Options ? "OPTIONS - WINDOW SIZE"
+                                                   : "MAIN MENU";
     canvas.draw_text(4 * ts, 4 * ts, 15, "JILL STUDIO");
     canvas.draw_text(4 * ts, 16 * ts, 10, heading);
     if (menu_rows_.empty()) {
         build_menu_rows();
     }
-    for (int i = 0; i < static_cast<int>(menu_rows_.size()); ++i) {
+    // Scroll the list so the selected row stays visible when there are more
+    // entries than fit above the bottom hint.
+    const int count = static_cast<int>(menu_rows_.size());
+    const int first_y = 36 * ts;
+    const int avail = canvas.height() - 20 * ts;
+    const int shown = std::min(10, std::max(1, (avail - first_y) / (14 * ts)));
+    const int start = clamp_menu_index(menu_sel_ - shown + 1,
+                                       std::max(0, count - shown));
+    for (int i = start; i < count && i < start + shown; ++i) {
         char line[128];
         std::snprintf(line, sizeof(line), "%c %s",
                       i == menu_sel_ ? '>' : ' ',
                       menu_rows_[static_cast<size_t>(i)].c_str());
-        canvas.draw_text(12 * ts, 36 * ts + i * 14 * ts,
+        canvas.draw_text(12 * ts, (36 + (i - start) * 14) * ts,
                          i == menu_sel_ ? 15 : 7, line);
     }
     canvas.draw_text(4 * ts, canvas.height() - 14 * ts, 7,
@@ -530,7 +576,11 @@ void Studio::build_menu_rows() {
     menu_rows_.clear();
     switch (menu_) {
         case Menu::Main:
-            menu_rows_ = {"JILL MAKER", "RESOURCE MANAGER", "EXIT"};
+            menu_rows_ = {"JILL MAKER", "RESOURCE MANAGER", "OPTIONS", "EXIT"};
+            break;
+        case Menu::Options:
+            menu_rows_ = {"SMALL  640x424", "MEDIUM 960x636",
+                          "LARGE  1280x848", "FILL DISPLAY", "BACK"};
             break;
         case Menu::Episode:
             for (const GameDef& g : games_) {
@@ -567,11 +617,46 @@ void Studio::activate_menu(int index) {
                 build_menu_rows();
             } else if (index == 1) {
                 open_resource_manager();
+            } else if (index == 2) {
+                menu_ = Menu::Options;
+                menu_sel_ = 0;
+                build_menu_rows();
             } else {
                 running_ = false;
                 menu_ = Menu::None;
             }
             break;
+        case Menu::Options: {
+            auto apply_size = [&](int w, int h) {
+                if (window_) {
+                    SDL_SetWindowSize(window_, w, h);
+                    SDL_SetWindowPosition(window_, SDL_WINDOWPOS_CENTERED,
+                                          SDL_WINDOWPOS_CENTERED);
+                }
+                sync_maker_viewport();
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "WINDOW %dx%d", w, h);
+                say(buf);
+            };
+            if (index == 0) {
+                apply_size(640, 424);
+            } else if (index == 1) {
+                apply_size(960, 636);
+            } else if (index == 2) {
+                apply_size(1280, 848);
+            } else if (index == 3) {
+                SDL_DisplayMode dm;
+                if (SDL_GetDesktopDisplayMode(0, &dm) == 0 && dm.w > 0 &&
+                    dm.h > 0) {
+                    apply_size(dm.w - 40, dm.h - 80);
+                }
+            } else {
+                menu_ = Menu::Main;
+                menu_sel_ = 2;
+                build_menu_rows();
+            }
+            break;
+        }
         case Menu::Episode:
             pending_episode_ = index;
             menu_ = Menu::Board;
@@ -633,7 +718,7 @@ void Studio::draw_overlay() {
     if (menu_rows_.empty()) {
         build_menu_rows();
     }
-    constexpr int kRows = 14;
+    constexpr int kRows = 10;
     constexpr int kW = 220;
     const int shown = std::min(static_cast<int>(menu_rows_.size()), kRows);
     overlay_rect_ = {4, 4, kW, shown * 9 + 20};
@@ -641,7 +726,8 @@ void Studio::draw_overlay() {
     overlay_fb_.fill_rect(4, 4, kW, 1, 8);
     overlay_fb_.fill_rect(4, 4 + overlay_rect_.h - 1, kW, 1, 8);
     const char* title = menu_ == Menu::Episode ? "SELECT EPISODE"
-                                               : "SELECT BOARD";
+                        : menu_ == Menu::Options ? "OPTIONS - WINDOW SIZE"
+                                                 : "SELECT BOARD";
     engine_->draw_text(overlay_fb_, 8, 6, 15, title);
     const int first =
         clamp_menu_index(menu_sel_ - 6,
@@ -659,6 +745,12 @@ void Studio::draw_overlay() {
 }
 
 void Studio::present() {
+    // Keep the maker framebuffer in step with the window every frame.  Relying
+    // only on SDL resize events left the board at the original 200 lines after
+    // some resizes, with the rest of the window black.
+    if (window_) {
+        sync_maker_viewport();
+    }
     int ui = 1;
     int maker = 1;
     int ox = 0;
@@ -800,6 +892,8 @@ void Studio::handle_editor_key(const SDL_Event& ev) {
         case SDL_SCANCODE_F4: key = LevelEditor::Key::LoadPick; break;
         case SDL_SCANCODE_F5: key = LevelEditor::Key::Playtest; break;
         case SDL_SCANCODE_F9: key = LevelEditor::Key::LoadSaved; break;
+        case SDL_SCANCODE_F10: key = LevelEditor::Key::ExportRegion; break;
+        case SDL_SCANCODE_F11: key = LevelEditor::Key::ImportRegion; break;
         case SDL_SCANCODE_I: key = LevelEditor::Key::Info; break;
         case SDL_SCANCODE_PAGEUP:
         case SDL_SCANCODE_LEFTBRACKET: key = LevelEditor::Key::PageUp; break;
@@ -1027,7 +1121,8 @@ void Studio::handle_event(const SDL_Event& ev) {
             const Uint16 mod = SDL_GetModState();
             editor_.mouse_button(ev.button.button, down, fx, fy,
                                  (mod & KMOD_SHIFT) != 0,
-                                 (mod & KMOD_CTRL) != 0, *engine_);
+                                 (mod & KMOD_CTRL) != 0,
+                                 (mod & (KMOD_ALT | KMOD_GUI)) != 0, *engine_);
         }
         return;
     }
@@ -1373,8 +1468,12 @@ int Studio::run() {
             if (ev.type == SDL_QUIT) {
                 running_ = false;
             } else if (ev.type == SDL_WINDOWEVENT &&
-                       ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
+                       (ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
+                        ev.window.event == SDL_WINDOWEVENT_RESIZED)) {
                 ensure_window_fits();
+                // Grow the maker's tile viewport with the window instead of
+                // just scaling the same fixed-size board slice.
+                sync_maker_viewport();
             } else {
                 handle_event(ev);
             }
@@ -1403,6 +1502,9 @@ int Studio::run() {
             build_menu_rows();
         }
         if (screen_ == Screen::Maker && editor_.active()) {
+            // Size the board's framebuffer before it is drawn, so a resized
+            // window is filled by this very frame (not one frame of black).
+            sync_maker_viewport();
             editor_.render(fb_, *engine_, 1.0f);
         }
         present();

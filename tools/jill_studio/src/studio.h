@@ -81,7 +81,7 @@ private:
 
     // Menu hierarchy: F1 opens Main; Resource Manager holds the import/export
     // actions; Episode/Board selects a game and board at run time.
-    enum class Menu { None, Main, Episode, Board };
+    enum class Menu { None, Main, Options, Episode, Board };
     enum class Screen { Menu, Maker, Resource };
 
     static const std::vector<Command>& commands();
@@ -121,6 +121,9 @@ private:
     void convert_frame_coords(int x, int y, int& fx, int& fy,
                               bool& inside) const;
     void ensure_window_fits();
+    // Grow the maker's framebuffer with the window so a larger window shows
+    // more tiles, not just a bigger picture of the same 320-px board slice.
+    void sync_maker_viewport();
 
     StudioOptions opt_;
     Screen screen_ = Screen::Menu;
