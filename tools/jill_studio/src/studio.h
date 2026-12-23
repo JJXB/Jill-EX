@@ -91,6 +91,7 @@ private:
     bool load_games(std::string& err);
     bool select_game(const std::string& id, std::string& err);
     bool open_board(const std::string& name, std::string& err);
+    bool new_board(bool world_map, std::string& err);
     void find_asset_paths();
     std::string find_jill_exe() const;
     std::vector<std::string> board_files_for(const GameDef& g) const;

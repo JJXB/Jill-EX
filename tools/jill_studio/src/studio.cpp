@@ -398,6 +398,24 @@ bool Studio::open_board(const std::string& name, std::string& err) {
     return true;
 }
 
+bool Studio::new_board(bool world_map, std::string& err) {
+    editor_.close();
+    if (!select_game(games_[static_cast<size_t>(pending_episode_)].id, err)) {
+        return false;
+    }
+    find_asset_paths();
+    if (!editor_.open(*engine_, "", err)) {
+        return false;
+    }
+    if (!editor_.new_level(*engine_, err,
+                           world_map ? LevelEditor::MapStyle::Overworld
+                                     : LevelEditor::MapStyle::None)) {
+        return false;
+    }
+    board_path_ = editor_.current_save_path();
+    return true;
+}
+
 void Studio::say(const std::string& text, uint8_t colour) {
     status_ = text;
     if (text.size() > 66) {
@@ -588,6 +606,8 @@ void Studio::build_menu_rows() {
             }
             break;
         case Menu::Board: {
+            menu_rows_.push_back("NEW LEVEL");
+            menu_rows_.push_back("NEW MAP");
             const GameDef& g = games_[static_cast<size_t>(
                 clamp_menu_index(pending_episode_,
                                  static_cast<int>(games_.size())))];
@@ -664,8 +684,21 @@ void Studio::activate_menu(int index) {
             build_menu_rows();
             break;
         case Menu::Board: {
-            const std::string name = menu_rows_[static_cast<size_t>(index)];
             std::string err;
+            if (index == 0 || index == 1) {
+                const bool world_map = index == 1;
+                if (!new_board(world_map, err)) {
+                    say(err, 12);
+                    break;
+                }
+                menu_ = Menu::None;
+                screen_ = Screen::Maker;
+                say(std::string("NEW ") + (world_map ? "MAP" : "LEVEL") +
+                        "  " + fs::path(board_path_).stem().string(),
+                    15);
+                break;
+            }
+            const std::string name = menu_rows_[static_cast<size_t>(index)];
             editor_.close();
             if (!select_game(games_[static_cast<size_t>(pending_episode_)].id,
                              err)) {

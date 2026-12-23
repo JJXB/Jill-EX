@@ -156,7 +156,7 @@ lowercase, and the bottom-right keys type `!` and `?`.
 | `F1` | Open text page 1 (`How the Heck to Play`) |
 | `F2` | Toggle CLASSIC / MODERN HUD |
 | `F3` | Level/board select panel |
-| `F4` | Toggle debug fly |
+| `F4` | Cycle debug fly: OFF → SLOW → FAST (8 px grid steps; SLOW = 1 step per 4 ticks) |
 | `F5` | Toggle invincibility |
 | `F8` | Print the current engine status to the console |
 | `Tab` | Toggle the minimap |
@@ -333,11 +333,15 @@ not exist (L2/L3/R2/R3).  The TOOL button cycles the tile paint tool
 Edits are written as normal board files under
 `editor/<game id>/<name>` (for example `editor/jill1/1.jn1`), leaving the
 installed game data untouched.  `F3` opens the **Save As** picker,
-which lists the existing edits and a `NEW FILE` entry; `F4` opens the **Load**
+which lists the existing edits, a **TYPE FILE NAME...** entry for a custom
+name, and a `NEW FILE` entry; `F4` opens the **Load**
 picker, which lists the original board plus every saved edit.  `F2` and
 `F9` quick-save/load the current target.  The episode board selector also has a
 `NEW LEVEL` row that starts a blank level with a two-row floor, a player object
-and default health, then picks a `custom_N` file name for saving.
+and default health, then picks a `custom_N` file name for saving.  The maker
+menu also has a **DOS MEMORY CALCULATOR** showing the board's object/tile/string
+RAM and shape-bank usage; Jill Studio's board menu offers **NEW LEVEL** and
+**NEW MAP** at the top.
 
 Copy a saved file over the original board in the game's data folder when it is
 ready to ship, or start the editor again to keep tuning it.  The board header

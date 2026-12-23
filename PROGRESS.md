@@ -1,5 +1,19 @@
 # Progress
 
+## 2026-12-23 — Xargon-EX maker/studio QOL and DEBUG FLY cheat
+
+* Pulled the latest Xargon-EX maker/studio QOL changes:
+  - Maker SAVE AS now offers **TYPE FILE NAME...** to enter a custom level
+    name (hint and extension sanitising included).
+  - Maker Esc menu adds **DOS MEMORY CALCULATOR** (board RAM breakdown and
+    shape-bank usage, using Jill's 192-object / 64 KB limits).
+  - Jill Studio's board menu offers **NEW LEVEL** and **NEW MAP** at the top,
+    creating a blank board via `LevelEditor::new_level()`.
+* Pulled the DEBUG FLY cheat change: it is now a 3-state OFF / SLOW / FAST
+  mode (F4 and Main Pause Menu > CHEATS cycle it; Left/Right cycle both ways),
+  with 8-px grid-locked steps — SLOW moves one step every 4 ticks, FAST every
+  tick — so the hero never misaligns to tile halves.
+
 ## 2026-12-19 — Map gems, elevator alignment, widescreen classic HUD
 
 * Entering a level now starts with an empty gem inventory (original

@@ -1291,7 +1291,7 @@ bool apply_selection(Engine& engine, const std::vector<GameDef>& games,
     const int hud_bg = engine.hud_bg();
     const int hud_text = engine.hud_text();
     const int hud_health = engine.hud_health();
-    const bool fly = engine.debug_fly();
+    const int fly = engine.debug_fly();
     const bool invincible = engine.invincible();
     const int super_jump = engine.super_jump();
     const int menu_theme = engine.menu_theme();
@@ -2688,7 +2688,7 @@ std::vector<std::string> menu_items(const Menu& m, bool started,
             return {std::string("INVINCIBLE: ") +
                         (engine.invincible() ? "ON" : "OFF"),
                     std::string("DEBUG FLY: ") +
-                        (engine.debug_fly() ? "ON" : "OFF"),
+                        Engine::debug_fly_label(engine.debug_fly()),
                     std::string("SUPER JUMP: ") +
                         super_jump_name(engine.super_jump()),
                     "ADD KNIFE", "ADD KEY", "ADD GEM", "ADD BLADE",
@@ -3829,7 +3829,7 @@ bool start_game(Engine& engine, const std::vector<GameDef>& games, int index,
     const int hud_bg = engine.hud_bg();
     const int hud_text = engine.hud_text();
     const int hud_health = engine.hud_health();
-    const bool fly = engine.debug_fly();
+    const int fly = engine.debug_fly();
     const bool inv = engine.invincible();
     const int super_jump = engine.super_jump();
     const int menu_theme = engine.menu_theme();
@@ -5668,7 +5668,8 @@ int run_sdl(const Options& opt, Engine& engine,
                     if (sel == 0) {
                         engine.set_invincible(!engine.invincible());
                     } else if (sel == 1) {
-                        engine.set_debug_fly(!engine.debug_fly());
+                        engine.set_debug_fly(
+                            (engine.debug_fly() + 3 + (nav == 3 ? -1 : 1)) % 3);
                     } else if (sel == 2) {
                         engine.set_super_jump(
                             (engine.super_jump() + 16 +
@@ -5682,7 +5683,7 @@ int run_sdl(const Options& opt, Engine& engine,
                 if (sel == 0) {
                     engine.set_invincible(!engine.invincible());
                 } else if (sel == 1) {
-                    engine.set_debug_fly(!engine.debug_fly());
+                    engine.set_debug_fly((engine.debug_fly() + 1) % 3);
                 } else if (sel == 2) {
                     engine.set_super_jump((engine.super_jump() + 16 +
                                            (nav == 3 ? -1 : 1)) % 16);
@@ -7172,9 +7173,9 @@ int run_sdl(const Options& opt, Engine& engine,
                         break;
                     }
                     case SDL_SCANCODE_F4:
-                        engine.set_debug_fly(!engine.debug_fly());
+                        engine.set_debug_fly((engine.debug_fly() + 1) % 3);
                         std::printf("debug fly: %s\n",
-                                    engine.debug_fly() ? "on" : "off");
+                                    Engine::debug_fly_label(engine.debug_fly()));
                         break;
                     case SDL_SCANCODE_F5:
                         engine.set_invincible(!engine.invincible());
@@ -7684,7 +7685,7 @@ int run_sdl(const Options& opt, Engine& engine,
             // Temporary debug indicators sit just below the HUD: under the
             // modern top bar, or under the classic side panel.
             const int overlay_y = engine.hud_classic() ? 86 : 14;
-            if (engine.debug_fly() && !paused) {
+            if (engine.debug_fly() != 0 && !paused) {
                 engine.draw_text(fb, Framebuffer::W - 26, overlay_y, 7, "FLY");
             }
             if (engine.invincible() && !paused) {

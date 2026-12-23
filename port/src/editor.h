@@ -145,11 +145,14 @@ public:
         return show_tiles_ || show_objects_ || show_help_ || show_info_ ||
                show_files_ || show_menu_ || show_props_ || show_presets_ ||
                show_obj_doc_ || show_inventory_ || show_game_confirm_ ||
-               show_dialog_editor_ || show_adding_info_ || text_input_active_;
+               show_dialog_editor_ || show_adding_info_ || show_memory_ ||
+               text_input_active_;
     }
 
     // `alpha` is only used by the playtest view (board interpolation).
     void render(Framebuffer& fb, Engine& engine, float alpha);
+    // Path the editor would write with F2 / Save (used by the studio header).
+    std::string current_save_path() const { return save_path(); }
 
 private:
     static constexpr int kBoardCols = Board::kCols;
@@ -242,6 +245,7 @@ private:
         bool new_file = false;
         bool folder = false;    // enter this directory
         bool game_data = false; // jump to the episode's data folder
+        bool prompt_name = false; // ask the user to type a file name
     };
     void open_file_picker(FileMode mode, Engine& engine);
     void refresh_file_rows(Engine& engine);
@@ -263,6 +267,7 @@ private:
     void draw_tile_palette(Framebuffer& fb, Engine& engine);
     void draw_kind_palette(Framebuffer& fb, Engine& engine);
     void draw_info(Framebuffer& fb, Engine& engine);
+    void draw_memory_calculator(Framebuffer& fb, Engine& engine);
     void draw_inventory(Framebuffer& fb, Engine& engine);
     void adjust_inventory(int slot, int delta, Engine& engine);
     void draw_help(Framebuffer& fb, Engine& engine);
@@ -342,6 +347,7 @@ private:
     bool show_objects_ = false;
     bool show_help_ = false;
     bool show_info_ = false;
+    bool show_memory_ = false;
     bool show_files_ = false;
     bool show_menu_ = false;
     bool show_props_ = false;
@@ -367,6 +373,7 @@ private:
     std::vector<Board> redo_;
     static constexpr int kUndoLimit = 64;
     bool text_input_active_ = false;
+    bool save_name_prompt_ = false;
     std::string text_input_buffer_;
     std::string text_input_title_;
     TextKeyboard keyboard_;

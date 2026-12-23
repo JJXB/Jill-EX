@@ -894,14 +894,7 @@ void Engine::update_pass() {
         if (o.kind == 0 || o.kind == 23 ||
             (o.kind >= 54 && o.kind <= 57)) {
             if (debug_fly_) {
-                // Free positioning for testing: move the player directly and
-                // skip the normal state machine (no collision, no gravity).
-                BoardObject& p = objects_[static_cast<size_t>(i)];
-                p.x = static_cast<int16_t>(std::max(
-                    0, std::min(Board::kCols * 16 - 16, p.x + in_.h * 4)));
-                p.y = static_cast<int16_t>(std::max(
-                    0, std::min(Board::kRows * 16 - 32, p.y + in_.v * 4)));
-                p.flags |= 0xC000;
+                move_debug_fly();
             } else if (o.kind == 23) {
                 tiny_update(i);
             } else if (o.kind == 0) {
@@ -6413,6 +6406,26 @@ void Engine::warp_player(int x, int y) {
     prev_cam_y_ = cam_y_;
     objects_[0].prev_x = x;
     objects_[0].prev_y = y;
+}
+
+void Engine::move_debug_fly() {
+    // Slow = one 8 px step every 4 ticks; fast = one per tick.  Snap to the
+    // 8 px grid on every move so the hero stays aligned to tile halves.
+    if (++debug_fly_tick_ < (debug_fly_ == 1 ? 4 : 1)) {
+        return;
+    }
+    debug_fly_tick_ = 0;
+    if (objects_.empty()) {
+        return;
+    }
+    BoardObject& p = objects_[0];
+    const int max_x = (Board::kCols * 16 - p.w) & ~7;
+    const int max_y = (Board::kRows * 16 - p.h) & ~7;
+    p.x = static_cast<int16_t>(std::max(0, std::min(max_x, (p.x & ~7) + in_.h * 8)));
+    p.y = static_cast<int16_t>(std::max(0, std::min(max_y, (p.y & ~7) + in_.v * 8)));
+    p.prev_x = p.x;
+    p.prev_y = p.y;
+    p.flags |= 0xC000;
 }
 
 void Engine::debug_spawn_blade() {

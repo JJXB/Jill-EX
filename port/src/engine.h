@@ -230,8 +230,16 @@ public:
     bool hud_portrait() const { return hud_portrait_; }
     // Debug fly: arrow keys reposition the player directly (no collision or
     // gravity) so level elements can be tested quickly.
-    void set_debug_fly(bool on) { debug_fly_ = on; }
-    bool debug_fly() const { return debug_fly_; }
+    // 0 = off, 1 = slow (8 px every 4 ticks), 2 = fast (8 px every tick);
+    // movement is locked to the 8 px grid so the hero never misaligns.
+    void set_debug_fly(int mode) {
+        debug_fly_ = mode < 0 ? 0 : (mode > 2 ? 2 : mode);
+        debug_fly_tick_ = 0;
+    }
+    int debug_fly() const { return debug_fly_; }
+    static const char* debug_fly_label(int mode) {
+        return mode == 2 ? "FAST" : (mode == 1 ? "SLOW" : "OFF");
+    }
     // Debug invincibility: player_kill becomes a no-op (F5 toggles, --invincible
     // starts with it on).  Nothing else in the update path changes.
     void set_invincible(bool on) { invincible_ = on; }
@@ -715,7 +723,9 @@ private:
     int jill_flash_ticks_ = 0;
     bool hud_portrait_ = true;
     bool hide_text_kinds_ = false;
-    bool debug_fly_ = false;
+    int debug_fly_ = 0;
+    int debug_fly_tick_ = 0;
+    void move_debug_fly();
     bool invincible_ = false;
     bool fire_while_crouched_ = false;
     bool retain_items_ = false;

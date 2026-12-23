@@ -24,7 +24,7 @@ constexpr int kTouchBarH = kTouchRows * 20;
 // The toolbar sits at the bottom of the editor's framebuffer, so it stays
 // reachable when the maker uses a larger (e.g. studio-resized) viewport.
 inline int touch_bar_y() { return Framebuffer::H - kTouchBarH; }
-constexpr int kEditorMenuRows = 27;
+constexpr int kEditorMenuRows = 28;
 constexpr int kEditorMenuPageRows = 10;
 constexpr int kEditorMenuPages =
     (kEditorMenuRows + kEditorMenuPageRows - 1) / kEditorMenuPageRows;
@@ -1067,7 +1067,7 @@ bool LevelEditor::handle_key(Key key, Engine& engine) {
             show_menu_ = true;
             menu_sel_ = 0;
             show_tiles_ = show_objects_ = show_info_ = show_help_ =
-                show_files_ = show_presets_ = false;
+                show_files_ = show_presets_ = show_memory_ = false;
             break;
         case Key::ModeTile:
             mode_ = Mode::Tile;
@@ -1725,7 +1725,7 @@ bool LevelEditor::touch_down(int x, int y, Engine& engine) {
                 show_menu_ = true;
                 menu_sel_ = 0;
                 show_tiles_ = show_objects_ = show_info_ = show_help_ =
-                    show_files_ = show_presets_ = false;
+                    show_files_ = show_presets_ = show_memory_ = false;
                 break;
             case 10:
                 handle_key(Key::Undo, engine);
@@ -2824,6 +2824,48 @@ void LevelEditor::text_input_commit(Engine& engine) {
     if (!text_input_active_) {
         return;
     }
+    if (save_name_prompt_) {
+        save_name_prompt_ = false;
+        text_input_active_ = false;
+        keyboard_.close();
+        std::string name;
+        for (char c : text_input_buffer_) {
+            if (c != '/' && c != '\\' && c != ':' && c != '*' && c != '?' &&
+                c != '"' && c != '<' && c != '>' && c != '|') {
+                name.push_back(c);
+            }
+        }
+        // Trim spaces and add the episode's board extension when omitted.
+        while (!name.empty() && name.back() == ' ') {
+            name.pop_back();
+        }
+        while (!name.empty() && name.front() == ' ') {
+            name.erase(name.begin());
+        }
+        std::string ext = engine.game().board_ext;
+        if (ext.empty() && !board_name_.empty()) {
+            const size_t dot = board_name_.rfind('.');
+            if (dot != std::string::npos) {
+                ext = board_name_.substr(dot);
+            }
+        }
+        if (!name.empty() && !ext.empty() &&
+            (name.size() < ext.size() ||
+             name.compare(name.size() - ext.size(), ext.size(), ext) != 0)) {
+            name += ext;
+        }
+        if (name.empty()) {
+            set_status("SAVE CANCELLED: EMPTY NAME");
+            return;
+        }
+        save_name_ = name;
+        if (save(engine)) {
+            show_files_ = false;
+        } else {
+            refresh_file_rows(engine);
+        }
+        return;
+    }
     const int target = dialog_edit_obj_ >= 0 ? dialog_edit_obj_ : prop_obj_;
     if (target >= 0 && target < static_cast<int>(board_.objects.size())) {
         push_undo();
@@ -2845,6 +2887,7 @@ void LevelEditor::text_input_commit(Engine& engine) {
 
 void LevelEditor::text_input_cancel() {
     dialog_edit_obj_ = -1;
+    save_name_prompt_ = false;
     text_input_active_ = false;
     keyboard_.close();
     set_status("STRING EDIT CANCELLED");
@@ -3478,6 +3521,11 @@ void LevelEditor::refresh_file_rows(Engine& engine) {
         file_rows_.push_back(row);
     }
     if (!loading) {
+        FileRow prompt;
+        prompt.label = "TYPE FILE NAME...";
+        prompt.name = unique_level_name(engine);
+        prompt.prompt_name = true;
+        file_rows_.push_back(prompt);
         const std::string new_name = unique_level_name(engine);
         FileRow row;
         row.label = "NEW FILE " + new_name;
@@ -3518,6 +3566,11 @@ void LevelEditor::choose_file(Engine& engine) {
         return;
     }
     const FileRow row = file_rows_[static_cast<size_t>(file_sel_)];
+    if (row.prompt_name) {
+        save_name_prompt_ = true;
+        start_text_prompt("LEVEL FILE NAME", row.name);
+        return;
+    }
     if (row.folder) {
         file_dir_ = row.path;
         refresh_file_rows(engine);
@@ -3584,7 +3637,7 @@ void LevelEditor::draw_file_picker(Framebuffer& fb, Engine& engine) {
     engine.draw_text(fb, x + 8, y + h - 9, 10,
                      file_mode_ == FileMode::Load
                          ? "UP/DOWN SELECT  ENTER OPEN DIR/LOAD  ESC BACK"
-                         : "UP/DOWN SELECT  ENTER SAVE  ESC BACK");
+                         : "UP/DOWN SELECT  ENTER SAVE  ESC BACK  (TYPE NAME)");
 }
 
 int LevelEditor::tile_at(int col, int row) const {
@@ -4072,6 +4125,8 @@ void LevelEditor::render(Framebuffer& fb, Engine& engine, float alpha) {
         draw_kind_palette(fb, engine);
     } else if (show_info_) {
         draw_info(fb, engine);
+    } else if (show_memory_) {
+        draw_memory_calculator(fb, engine);
     } else if (show_inventory_) {
         draw_inventory(fb, engine);
     } else if (show_files_) {
@@ -4586,6 +4641,66 @@ void LevelEditor::draw_info(Framebuffer& fb, Engine& engine) {
                      "CHANGES APPLY TO THE LIVE BOARD  ESC/ENTER CLOSE");
 }
 
+void LevelEditor::draw_memory_calculator(Framebuffer& fb, Engine& engine) {
+    const int x = 4;
+    const int y = 14;
+    const int w = 312;
+    const int h = 176;
+    engine.draw_menu_window(fb, x, y, w, h);
+    engine.draw_text(fb, x + 8, y + 6, 15, "DOS MEMORY CALCULATOR");
+    engine.draw_text(fb, x + 8, y + 16, 10, "BOARD SIZE AND SHAPE BANK USAGE");
+
+    std::vector<uint8_t> encoded;
+    board_.encode(encoded);
+    const int objs = static_cast<int>(board_.objects.size());
+    const int obj_bytes = objs * 31;
+    const int text_bytes = std::max(
+        0, static_cast<int>(encoded.size()) - 0x4000 - 2 - obj_bytes - 96 - 1);
+    int banks = 0;
+    for (const BoardObject& o : board_.objects) {
+        int bank = -1;
+        if (o.kind < engine.profile().kind_count) {
+            bank = engine.profile().kind(o.kind).tileset;
+        }
+        if (bank >= 0 && bank < 64) {
+            banks |= 1 << bank;
+        }
+    }
+    int bank_count = 0;
+    for (int b = 0; b < 64; ++b) {
+        if (banks & (1 << b)) {
+            ++bank_count;
+        }
+    }
+    const int board_ram = 0x4000 + obj_bytes + text_bytes;
+    const char* verdict = (objs > 192 || board_ram > 655360)
+                              ? "BOARD EXCEEDS ORIGINAL DOS LIMITS"
+                              : "BOARD FITS ORIGINAL DOS LIMITS";
+
+    char line[128];
+    int ry = y + 30;
+    auto row = [&](const char* label, const char* value, uint8_t col) {
+        std::snprintf(line, sizeof(line), "%-22s %s", label, value);
+        engine.draw_text(fb, x + 8, ry, col, line);
+        ry += 12;
+    };
+    std::snprintf(line, sizeof(line), "%d / 192  (%d B)", objs, obj_bytes);
+    row("OBJECTS:", line, objs > 192 ? 12 : 7);
+    std::snprintf(line, sizeof(line), "%d B", 0x4000);
+    row("TILE MAP:", line, 7);
+    std::snprintf(line, sizeof(line), "%d B (header + strings)", text_bytes + 97);
+    row("HEADER + STRINGS:", line, 7);
+    std::snprintf(line, sizeof(line), "%zu B", encoded.size());
+    row("BOARD FILE:", line, 7);
+    std::snprintf(line, sizeof(line), "%d / 64", bank_count);
+    row("OBJECT SHAPE BANKS:", line, 7);
+    std::snprintf(line, sizeof(line), "%d B", board_ram);
+    row("EST. BOARD RAM:", line, 10);
+    engine.draw_text(fb, x + 8, y + h - 20, 10, verdict);
+    engine.draw_text(fb, x + 8, y + h - 10, 10,
+                     "ESC CLOSE  (192 OBJECT MAX, 64 KB BOARD PAGE)");
+}
+
 bool LevelEditor::activate_menu_row(int row, Engine& engine) {
     switch (row) {
         case 0:
@@ -4692,6 +4807,10 @@ bool LevelEditor::activate_menu_row(int row, Engine& engine) {
             show_adding_info_ = true;
             break;
         case 25:
+            show_menu_ = false;
+            show_memory_ = true;
+            break;
+        case 26:
             // Ask the host (game front end or Jill Studio) to show its
             // episode / board selector; that code owns episode switching.
             show_menu_ = false;
@@ -4728,7 +4847,8 @@ void LevelEditor::draw_editor_menu(Framebuffer& fb, Engine& engine) {
         "HELP",          "MINIMAP",      "CURSOR PX",
         "RESIZE OBJECT", "PAD TEXT INPUT", "OBJECT DOC",
         "SAVE MAP TO GAME DATA", "START INVENTORY", "DIALOG EDITOR",
-        "ADDING INFO", "EPISODE / BOARD...", "EXIT TO MAIN MENU"};
+        "ADDING INFO", "DOS MEMORY CALCULATOR",
+        "EPISODE / BOARD...", "EXIT TO MAIN MENU"};
     char paint_row[32];
     const char* tool = paint_mode_ == PaintMode::Single
                            ? "SINGLE"
